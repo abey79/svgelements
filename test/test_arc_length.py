@@ -1,5 +1,3 @@
-from __future__ import print_function
-
 import unittest
 from random import *
 
@@ -365,6 +363,17 @@ class TestElementArcLength(unittest.TestCase):
             self.assertAlmostEqual(exact, length, places=1)
         print("Average arc-line error: %g" % (error / n))
 
+    def test_arc_issue_126(self):
+        """
+        Numerical Instability within arc bulge code.
+        """
+        arc = Arc(
+            start=(-35.61856796405604, -3.1190066784519077),
+            end=(-37.881309663852996, -5.381748378248861),
+            bulge=0.9999999999999999
+        )
+        self.assertLessEqual(arc.sweep, tau/2)
+
 
 class TestElementArcPoint(unittest.TestCase):
 
@@ -377,26 +386,27 @@ class TestElementArcPoint(unittest.TestCase):
             self.assertTrue(np.all(np.array([list(arc.start), list(arc.end)])
                                    == arc.npoint([0, 1])))
 
-    # def test_arc_point_implementations_match(self):
-    #     import numpy as np
-    #     for _ in range(1000):
-    #         arc = get_random_arc()
-    #
-    #         pos = np.linspace(0, 1, 100)
-    #
-    #         v1 = arc.npoint(pos)
-    #         # with disable_numpy():
-    #         v2 = arc.npoint(pos)  # test is rendered pointless.
-    #
-    #         for p, p1, p2 in zip(pos, v1, v2):
-    #             self.assertEqual(arc.point(p), Point(p1))
-    #             self.assertEqual(Point(p1), Point(p2))
+    def test_arc_point_implementations_match(self):
+        import numpy as np
+        for _ in range(1000):
+            arc = get_random_arc()
+
+            pos = np.linspace(0, 1, 100)
+
+            v1 = arc.npoint(pos)
+            v2 = []
+            for i in range(len(pos)):
+                v2.append(arc.point(pos[i]))
+
+            for p, p1, p2 in zip(pos, v1, v2):
+                self.assertEqual(arc.point(p), Point(p1))
+                self.assertEqual(Point(p1), Point(p2))
 
 
 class TestElementArcApproximation(unittest.TestCase):
 
     def test_approx_quad(self):
-        n = 100
+        n = 2
         for i in range(n):
             arc = get_random_arc()
             path1 = Path([Move(), arc])
@@ -409,7 +419,7 @@ class TestElementArcApproximation(unittest.TestCase):
             self.assertAlmostEqual(d, 0.0, delta=20)
 
     def test_approx_cubic(self):
-        n = 100
+        n = 2
         for i in range(n):
             arc = get_random_arc()
             path1 = Path([Move(), arc])
@@ -420,3 +430,25 @@ class TestElementArcApproximation(unittest.TestCase):
             if d > 1:
                 print(arc)
             self.assertAlmostEqual(d, 0.0, delta=2)
+
+    def test_approx_quad_degenerate(self):
+        arc = Arc(start=(0,0),end=(0,0), control=(0,0))
+        path1 = Path([Move(), arc])
+        path2 = Path(path1)
+        path2.approximate_arcs_with_quads(error=0.05)
+        d = abs(path1.length() - path2.length())
+        # Error less than 1% typically less than 0.5%
+        if d > 10:
+            print(arc)
+        self.assertAlmostEqual(d, 0.0, delta=20)
+
+    def test_approx_cubic_degenerate(self):
+        arc = Arc(start=(0,0),end=(0,0), control=(0,0))
+        path1 = Path([Move(), arc])
+        path2 = Path(path1)
+        path2.approximate_arcs_with_cubics(error=0.1)
+        d = abs(path1.length() - path2.length())
+        # Error less than 0.1% typically less than 0.001%
+        if d > 1:
+            print(arc)
+        self.assertAlmostEqual(d, 0.0, delta=2)

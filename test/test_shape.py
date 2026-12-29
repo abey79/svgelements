@@ -1,6 +1,5 @@
-from __future__ import print_function
-
 import unittest
+import io
 
 from svgelements import *
 
@@ -298,9 +297,9 @@ class TestElementShape(unittest.TestCase):
         s = SimpleLine(fill='red')
         self.assertEqual(repr(s), "SimpleLine(x1=0.0, y1=0.0, x2=0.0, y2=0.0, fill='#ff0000')")
         s = Polygon(fill='red')
-        self.assertEqual(repr(s), "Polygon(points=(''), fill='#ff0000')")
+        self.assertEqual(repr(s), "Polygon(points='', fill='#ff0000')")
         s = Polyline(fill='red')
-        self.assertEqual(repr(s), "Polyline(points=(''), fill='#ff0000')")
+        self.assertEqual(repr(s), "Polyline(points='', fill='#ff0000')")
         s = Path(fill='red')
         self.assertEqual(repr(s), "Path(fill='#ff0000')")
 
@@ -357,8 +356,8 @@ class TestElementShape(unittest.TestCase):
 
     def test_rect_reify(self):
         """Reifying a rotated rect."""
-        test_reification(self, Rect())
-        test_reification(self, Rect(2, 2, 4, 4))
+        reification_checks(self, Rect())
+        reification_checks(self, Rect(2, 2, 4, 4))
 
         shape = Rect() * "rotate(-90) translate(20,0)"
         t = Rect(0, -20, 1, 1)
@@ -367,33 +366,33 @@ class TestElementShape(unittest.TestCase):
 
     def test_circle_reify(self):
         """Reifying a rotated circle."""
-        test_reification(self, Circle())
-        test_reification(self, Circle(2, 2, 4, 4))
+        reification_checks(self, Circle())
+        reification_checks(self, Circle(2, 2, 4, 4))
 
     def test_ellipse_reify(self):
         """Reifying a rotated ellipse."""
-        test_reification(self, Ellipse(rx=1, ry=2))
-        test_reification(self, Ellipse(2, 2, 5, 8))
+        reification_checks(self, Ellipse(rx=1, ry=2))
+        reification_checks(self, Ellipse(2, 2, 5, 8))
 
     def test_polyline_reify(self):
         """Reifying a rotated polyline."""
-        test_reification(self, Polyline("0,0 1,1 2,2"))
-        test_reification(self, Polyline("0,0 1,1 2,0"))
+        reification_checks(self, Polyline("0,0 1,1 2,2"))
+        reification_checks(self, Polyline("0,0 1,1 2,0"))
 
     def test_polygon_reify(self):
         """Reifying a rotated polygon."""
-        test_reification(self, Polygon("0,0 1,1 2,2"))
-        test_reification(self, Polygon("0,0 1,1 2,0"))
+        reification_checks(self, Polygon("0,0 1,1 2,2"))
+        reification_checks(self, Polygon("0,0 1,1 2,0"))
 
     def test_line_reify(self):
         """Reifying a rotated line."""
-        test_reification(self, SimpleLine(0, 0, 1, 1))
-        test_reification(self, SimpleLine(2, 2, 1, 0))
+        reification_checks(self, SimpleLine(0, 0, 1, 1))
+        reification_checks(self, SimpleLine(2, 2, 1, 0))
 
     def test_path_reify(self):
         """Reifying a path."""
-        test_reification(self, Path("M0,0L1,1L1,0z"))
-        test_reification(self, Path("M100,100L70,70L45,0z"))
+        reification_checks(self, Path("M0,0L1,1L1,0z"))
+        reification_checks(self, Path("M100,100L70,70L45,0z"))
 
     def test_shapes_degenerate(self):
         """Testing Degenerate Shapes"""
@@ -402,6 +401,191 @@ class TestElementShape(unittest.TestCase):
         self.assertEqual(Circle(0, 0, 0).d(), '')
         self.assertEqual(Ellipse(0,0,0,100).d(), '')
         self.assertEqual(Ellipse(0, 0, 100, 0).d(), '')
+        self.assertEqual(Polygon(points='').d(), '')
+
+    def test_issue_95(self):
+        """Testing Issue 95 stroke-width"""
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg>
+                        <ellipse style="stroke:#fc0000;stroke-width:1;fill:none" cx="0" cy="0" rx="1" ry="1" transform="scale(100) rotate(-90,0,0)"/>
+                        <rect style="stroke:#fc0000;stroke-width:1;fill:none" x="0" y="0" width="10" height="10" transform="scale(100) rotate(-90,0,0)"/>
+                        </svg>''')
+        m = SVG.parse(q)
+        ellipse = m[0]
+        for i in range(5):
+            ellipse = ellipse.reify()
+        self.assertEqual(ellipse.stroke_width, 1.0)
+
+        rect = m[1]
+        for i in range(5):
+            rect = rect.reify()
+        self.assertEqual(rect.stroke_width, 1.0)
+
+    def test_issue_99(self):
+        """Test Issue of inverted circle reified location"""
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg
+                            width="82.475mm"
+                            height="35.215mm"
+                            viewBox="24.766026 -242.607513 82.475082 35.214996"
+                            version="1.1"
+                        >
+                        <circle
+                            transform="scale(1,-1)"
+                            style="opacity:0.99;fill:none;stroke:#ff0000;stroke-width:0.0264584;stroke-miterlimit:4;stroke-dasharray:none"
+                            r="2"
+                            cx="100.41245"
+                            cy="211.59723"
+                            id="circle2" /></svg>
+        ''')
+        m = SVG.parse(q, reify=False)
+        q = copy(m[0])
+        r = copy(m[0])
+        self.assertEqual(q, r)
+        q.reify()
+        r = Path(r)
+        q = Path(q)
+        self.assertEqual(q, r)
+        r.reify()
+        q.reify()
+        self.assertEqual(q, r)
+
+    def test_issue_99b(self):
+        """Test Issue of double inverted circle reified location"""
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg
+                            width="82.475mm"
+                            height="35.215mm"
+                            viewBox="24.766026 -242.607513 82.475082 35.214996"
+                            version="1.1"
+                        >
+                        <circle
+                            transform="scale(-1,-1)"
+                            style="opacity:0.99;fill:none;stroke:#ff0000;stroke-width:0.0264584;stroke-miterlimit:4;stroke-dasharray:none"
+                            r="2"
+                            cx="100.41245"
+                            cy="211.59723"
+                            id="circle2" /></svg>
+        ''')
+        m = SVG.parse(q, reify=False)
+        q = copy(m[0])
+        r = copy(m[0])
+        self.assertEqual(q, r)
+        q.reify()
+        r = Path(r)
+        q = Path(q)
+        self.assertEqual(q, r)
+        r.reify()
+        q.reify()
+        self.assertEqual(q, r)
+
+    def test_issue_99c(self):
+        """Test Issue of inverted rect reified location"""
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg
+                            width="82.475mm"
+                            height="35.215mm"
+                            viewBox="24.766026 -242.607513 82.475082 35.214996"
+                            version="1.1"
+                        >
+                        <rect
+                            transform="scale(1,-1)"
+                            style="opacity:0.99;fill:none;stroke:#ff0000;stroke-width:0.0264584;stroke-miterlimit:4;stroke-dasharray:none"
+                            rx="2"
+                            x="100.41245"
+                            y="211.59723"
+                            width="100"
+                            height="100"
+                            id="circle2" /></svg>
+        ''')
+        m = SVG.parse(q, reify=False)
+        q = copy(m[0])
+        r = copy(m[0])
+        self.assertEqual(q, r)
+        q.reify()
+        r = Path(r)
+        q = Path(q)
+        self.assertEqual(q, r)
+        r.reify()
+        q.reify()
+        self.assertEqual(q, r)
+
+    def test_issue_99d(self):
+        """Test Issue of double inverted rect reified location"""
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg
+                            width="82.475mm"
+                            height="35.215mm"
+                            viewBox="24.766026 -242.607513 82.475082 35.214996"
+                            version="1.1"
+                        >
+                        <rect
+                            transform="scale(-1,-1)"
+                            style="opacity:0.99;fill:none;stroke:#ff0000;stroke-width:0.0264584;stroke-miterlimit:4;stroke-dasharray:none"
+                            rx="2"
+                            x="100.41245"
+                            y="211.59723"
+                            width="100"
+                            height="100"
+                            id="circle2" /></svg>
+        ''')
+        m = SVG.parse(q, reify=False)
+        q = copy(m[0])
+        r = copy(m[0])
+        self.assertEqual(q, r)
+        q.reify()
+        r = Path(r)
+        q = Path(q)
+        self.assertEqual(q, r)
+        r.reify()
+        q.reify()
+        self.assertEqual(q, r)
+
+    def test_issue_104(self):
+        """Testing Issue 104 degenerate parsing"""
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg>
+                        <polygon points=""/>
+                        <polygon/>
+                        <rect x="0" y="0" width="0" height="10"/>
+                        <circle cx="0" cy="0" r="0"/>
+                        </svg>''')
+        m = SVG.parse(q)
+        self.assertEqual(len(m), 0)
+
+    def test_issue_172(self):
+        """
+        Polylines were checked whether the payload had a length of one and replaced them. However that was wrong
+        as when the payload was *actually* 1 it made it a point and then did not produce the single point.
+        """
+        p = Polyline(0,0)
+        q = Polyline(p)
+        self.assertEqual(len(q), 1)
+
+        p = Polygon(0, 0)
+        q = Polygon(p)
+        self.assertEqual(len(q), 1)
+
+    def test_rect_strict(self):
+        values = {
+            'tag': 'rect',
+            'rx': "-4",
+            'x': "50",
+            'y': "51",
+            'width': "20",
+            'height': "10"
+        }
+        e = Rect(values)
+        e2 = Rect(50, 51, 20, 10)
+        self.assertEqual(e, e2)
+
+        e3 = Rect(values)
+        e3._strict = False  # unstrict rx-negative rectangles, have scooped corners.
+        self.assertNotEqual(e3, e2)
+
+        values['ry'] = 4
+        e4 = Rect(values)
+        self.assertEqual(e, e4)
 
     def test_shape_npoints(self):
         import numpy as np
@@ -415,17 +599,50 @@ class TestElementShape(unittest.TestCase):
 
         for shape in shapes:
             pos = np.linspace(0, 1, 1000)
-            # with disable_numpy():
-            pts1 = shape.npoint(pos)  # Test rendered worthless.
+            v1 = shape.npoint(pos)
+            v2 = [shape.point(p) for p in pos]
 
-            pts2 = shape.npoint(pos)
-
-            for p, p1, p2 in zip(pos, pts1, pts2):
-                self.assertEqual(shape.point(p), Point(p1))
+            for p, p1, p2 in zip(pos, v1, v2):
                 self.assertEqual(Point(p1), Point(p2))
 
+    def test_shape_npoints_len0(self):
+        """
+        If the length of a shape is 0 the npoint code calls 0-length fallback which used an illegal round command
+        """
+        import numpy as np
+        shapes = [
+            Rect(0, 0, 0, 0),
+            Circle(0, 0, 0),
+            Ellipse(0, 0, 0, 0),
+            Polygon(points=((0, 0), (0, 0), (0, 0))),
+            Polyline(points=((0, 0), (0, 0), (0, 0), (0, 0))),
+            Path("M0,0zM1,1z")
+        ]
 
-def test_reification(test, shape):
+        for shape in shapes:
+            pos = np.linspace(0, 1, 1000)
+            v1 = shape.npoint(pos)
+            if v1 is None:
+                continue  # Degenerate shape had no segments
+            v2 = [shape.point(p) for p in pos]
+
+            for p, p1, p2 in zip(pos, v1, v2):
+                self.assertEqual(Point(p1), Point(p2))
+
+    def test_shape_npoints_points_issue_232(self):
+        import numpy as np
+        p = Path("M 4594.76424273,1787.94321633 C 4582.20211202,1787.86035528 4571.02257722,1787.8800841 4561.51723033,1788.01029433 C 4552.01148887,1788.14050456 4544.17164921,1788.39697926 4538.36624578,1788.75801672 C 4532.56044777,1789.12102706 4528.29783829,1789.91017998 4528.13803482,1789.96778814 C 4499.59674127,1800.20732345 4482.59365252,1807.33408452 4460.51078644,1822.22520278 C 4427.94718047,1844.1833827 4410.22517341,1855.51652611 4388.9239633,1876.84176593 C 4370.029275,1895.75784027 4345.39705043,1930.28225449 4336.63903135,1945.92081894 C 4328.01122251,1961.3264649 4304.48815236,2015.51609632 4294.15340576,2054.0867343 C 4287.16979702,2080.14929854 4284.79681419,2117.73112791 4281.09884363,2145.82220972 C 4279.62312767,2157.03133775 4279.82436166,2175.09268056 4280.27417883,2189.42961619 L 4289.87540779,2190.26611828 L 4288.916587,2201.39633102 L 4280.67901427,2200.68214763 C 4280.91576015,2206.22200111 4281.14066873,2210.21748233 4281.14066873,2210.21748233 L 4281.14066873,2210.4542282 L 4261.31122881,2937.51619918 L 4861.38942017,2992.84765596 L 4862.09176627,2532.61051811 L 4862.2890545,2532.61051811 L 4862.21013921,2529.7932422 C 4839.05994381,2460.37146008 4825.96039996,2381.42736429 4825.96039996,2297.62366484 C 4825.96039996,2280.80523787 4826.50491547,2264.18449371 4827.53476003,2247.79102559 L 4766.64924502,2242.54513157 L 4767.60412005,2231.44806325 L 4828.39059637,2236.6833037 C 4837.10876322,2123.48957674 4869.70590819,2021.87587968 4918.36586621,1944.8818202 C 4964.40228536,1872.03854724 5025.02659075,1821.03997401 5093.12575258,1803.84228015 C 5038.09614679,1801.52256515 4954.58680138,1798.09673397 4850.52988688,1794.49385632 C 4773.90550609,1791.84072421 4696.39174997,1789.49224459 4636.28670719,1788.46693766 C 4621.2604465,1788.21046297 4607.32006022,1788.02185542 4594.75792951,1787.93899436 L 4594.76424273,1787.94321633")
+        space = np.linspace(0, 1, 101)
+        points = p.npoint(space)
+        for n in range(len(space)):
+            npoint = points[n]
+            point = p.point(space[n])
+
+            self.assertAlmostEqual(npoint[0], point[0])
+            self.assertAlmostEqual(npoint[1], point[1])
+
+
+def reification_checks(test, shape):
     correct_reify(test, shape * "rotate(-90) translate(20,0)")
     correct_reify(test, shape * "rotate(12turn)")
     correct_reify(test, shape * "translate(20,0)")

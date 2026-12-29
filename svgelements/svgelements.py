@@ -6,23 +6,22 @@ try:
     from collections.abc import MutableSequence  # noqa
 except ImportError:
     from collections import MutableSequence  # noqa
-from copy import copy
 
+from copy import copy
 from math import (
+    acos,
+    atan,
+    atan2,
     ceil,
     cos,
+    degrees,
+    hypot,
+    log,
     radians,
     sin,
     sqrt,
-    hypot,
-    atan,
-    atan2,
     tan,
-    degrees,
-    acos,
-    log,
 )
-
 from xml.etree.ElementTree import iterparse
 
 try:
@@ -40,11 +39,11 @@ The goal is to provide svg like path objects and structures. The svg standard 1.
 be used to provide much of the decisions within path objects. Such that if there is a question on
 implementation if the SVG documentation has a methodology it should be used.
 
-Though not required the SVGImage class acquires new functionality if provided with PIL/Pillow as an import
+Though not required the Image class acquires new functionality if provided with PIL/Pillow as an import
 and the Arc can do exact arc calculations if scipy is installed.
 """
 
-SVGELEMENTS_VERSION = "1.4.7"
+SVGELEMENTS_VERSION = "1.9.6"
 
 MIN_DEPTH = 5
 ERROR = 1e-12
@@ -125,10 +124,14 @@ SVG_ATTR_DY = "dy"
 SVG_ATTR_TAG = "tag"
 SVG_ATTR_FONT = "font"
 SVG_ATTR_FONT_FAMILY = "font-family"  # Serif, sans-serif, cursive, fantasy, monospace
-SVG_ATTR_FONT_FACE = "font-face"
-SVG_ATTR_FONT_SIZE = "font-size"
+SVG_ATTR_FONT_STYLE = "font-style"
+SVG_ATTR_FONT_VARIANT = "font-variant"
 SVG_ATTR_FONT_WEIGHT = "font-weight"  # normal, bold, bolder, lighter, 100-900
+SVG_ATTR_FONT_STRETCH = "font-stretch"
+SVG_ATTR_FONT_SIZE = "font-size"
 SVG_ATTR_TEXT_ANCHOR = "text-anchor"
+SVG_ATTR_TEXT_ALIGNMENT_BASELINE = "alignment-baseline"
+SVG_ATTR_TEXT_DOMINANT_BASELINE = "dominant-baseline"
 SVG_ATTR_PATTERN_CONTENT_UNITS = "patternContentUnits"
 SVG_ATTR_PATTERN_TRANSFORM = "patternTransform"
 SVG_ATTR_PATTERN_UNITS = "patternUnits"
@@ -196,6 +199,7 @@ PATTERN_TRANSFORM_UNITS = (
 )
 
 REGEX_IRI = re.compile(r"url\(#?(.*)\)")
+REGEX_DATA_URL = re.compile(r"^data:([^,]*),")
 REGEX_FLOAT = re.compile(PATTERN_FLOAT)
 REGEX_COORD_PAIR = re.compile(
     "(%s)%s(%s)" % (PATTERN_FLOAT, PATTERN_COMMA, PATTERN_FLOAT)
@@ -220,9 +224,29 @@ REGEX_COLOR_HSL = re.compile(
     % (PATTERN_FLOAT, PATTERN_FLOAT, PATTERN_FLOAT, PATTERN_FLOAT)
 )
 REGEX_LENGTH = re.compile(r"(%s)([A-Za-z%%]*)" % PATTERN_FLOAT)
+REGEX_CSS_COMMENT = re.compile(r"\/\*[\s\S]*?\*\/|\/\/.*$", re.MULTILINE)
 REGEX_CSS_STYLE = re.compile(r"([^{]+)\s*\{\s*([^}]+)\s*\}")
 REGEX_CSS_FONT = re.compile(
-    r"(?:(normal|italic|oblique)\s|(normal|small-caps)\s|(normal|bold|bolder|lighter|\d{3})\s|(normal|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)\s)*\s*(xx-small|x-small|small|medium|large|x-large|xx-large|larger|smaller|\d+(?:em|pt|pc|px|%))(?:/(xx-small|x-small|small|medium|large|x-large|xx-large|larger|smaller|\d+(?:em|pt|pc|px|%)))?\s*(.*),?\s+(serif|sans-serif|cursive|fantasy|monospace);?"
+    r"^"
+    r"(?:"
+    r"(?:(normal|italic|oblique)\s)?"
+    r"(?:(normal|small-caps)\s)?"
+    r"(?:(normal|bold|bolder|lighter|[0-9]{3})\s)?"
+    r"(?:(normal|(?:ultra-|extra-|semi-)?condensed|(?:semi-|extra-)?expanded)\s)"
+    r"?){0,4}"
+    r"(?:"
+    r"((?:x-|xx-)?small|medium|(?:x-|xx-)?large|larger|smaller|[-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?"
+    r"(?:em|pt|pc|px|%)?)"
+    r"(?:/"
+    r"((?:x-|xx-)?small|medium|(?:x-|xx-)?large|larger|smaller|[-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?"
+    r"(?:em|pt|pc|px|%)?)"
+    r")?\s"
+    r")?"
+    r"([^;]*);?"
+    r"$"
+)
+REGEX_CSS_FONT_FAMILY = re.compile(
+    r"""(?:([^\s"';,]+|"[^";,]+"|'[^';,]+'|serif|sans-serif|cursive|fantasy|monospace)),?\s*;?"""
 )
 
 svg_parse = [("COMMAND", r"[MmZzLlHhVvCcSsQqTtAa]"), ("SKIP", PATTERN_COMMAWSP)]
@@ -544,14 +568,14 @@ class Length(object):
     """
     SVGLength as used in SVG
 
-    Length are lazy solving values. Several conversion values are typically unknown by default and length simply
+    Length class is lazy when solving values. Several conversion values are unknown by default and length simply
     stores that ambiguity. So we can have a length of 50% and without calling .value(relative_length=3000) it will
-    simply store as 50%. Likewise you can have discrete values like 30cm or 20in which have knowable discrete values
-    but are not knowable in pixels unless a PPI value is supplied. We can say .value(relative_length=30cm, PPI=96) and
-    solve this for a value like 12%. We can also convert values between knowable lengths. So 30cm in 300mm regardless
-    whether we know how to convert this to pixels. 0% is 0 in any units or relative values. We can convert pixels to
-    pc and pt without issue. We can convert vh, vw, vmax, vmin values if we know viewbox values. We can convert em
-    values if we know the font_size. We can add values together if they are convertible units. Length("20in") + "3cm".
+    simply store as 50%. Likewise, you can have absolute values like 30cm or 20in which are not knowable in pixels
+    unless a PPI value is supplied. We can say .value(relative_length=30cm, PPI=96) and solve this for a value like
+    12%. We can also convert values between knowable lengths. So 30cm is 300mm regardless whether we know how to
+    convert this to pixels. 0% is 0 in any units or relative values. We can convert pixels to pc and pt without issue.
+    We can convert vh, vw, vmax, vmin values if we know viewbox values. We can convert em values if we know the
+    font_size. We can add values together if they are convertible units e.g. Length("20in") + Length("3cm").
 
     If .value() cannot solve for the value with the given information then it will return a Length value. If it can
     be solved it will return a float.
@@ -580,7 +604,7 @@ class Length(object):
         if self.amount is None:
             return None
         if self.units == "pt":
-            return self.amount * 1.3333
+            return self.amount * 4.0 / 3.0
         elif self.units == "pc":
             return self.amount * 16.0
         return self.amount
@@ -625,7 +649,7 @@ class Length(object):
             if other.units == "px" or other.units == "":
                 self.amount += other.amount
             elif other.units == "pt":
-                self.amount += other.amount * 1.3333
+                self.amount += other.amount * 4.0 / 3.0
             elif other.units == "pc":
                 self.amount += other.amount * 16.0
             else:
@@ -633,7 +657,7 @@ class Length(object):
             return self
         if self.units == "pt":
             if other.units == "px" or other.units == "":
-                self.amount += other.amount / 1.3333
+                self.amount += other.amount / 4.0 / 3.0
             elif other.units == "pc":
                 self.amount += other.amount * 12.0
             else:
@@ -695,14 +719,14 @@ class Length(object):
             if other.units == "px" or other.units == "":
                 return self.amount / other.amount
             elif other.units == "pt":
-                return self.amount / (other.amount * 1.3333)
+                return self.amount / (other.amount * 4.0 / 3.0)
             elif other.units == "pc":
                 return self.amount / (other.amount * 16.0)
             else:
                 raise ValueError
         if self.units == "pt":
             if other.units == "px" or other.units == "":
-                return self.amount / (other.amount / 1.3333)
+                return self.amount / (other.amount * 3.0 / 4.0)
             elif other.units == "pc":
                 return self.amount / (other.amount * 12.0)
             else:
@@ -822,14 +846,16 @@ class Length(object):
         if self.amount == other.amount and self.units == other.units:
             return True
         if s is not None:
-            o = self.in_pixels()
-            if abs(s - o) <= ERROR:
-                return True
+            o = other.in_pixels()
+            if o is not None:
+                if abs(s - o) <= ERROR:
+                    return True
         s = self.in_inches()
         if s is not None:
-            o = self.in_inches()
-            if abs(s - o) <= ERROR:
-                return True
+            o = other.in_inches()
+            if o is not None:
+                if abs(s - o) <= ERROR:
+                    return True
         return False
 
     @property
@@ -840,7 +866,7 @@ class Length(object):
         if self.units == "px" or self.units == "":
             return self.amount
         if self.units == "pt":
-            return self.amount / 1.3333
+            return self.amount * 3.0 / 4.0
         if self.units == "pc":
             return self.amount / 16.0
         return None
@@ -915,7 +941,7 @@ class Length(object):
         font_size=None,
         font_height=None,
         viewbox=None,
-        **kwargs
+        **kwargs,
     ):
         if self.amount is None:
             return None
@@ -951,7 +977,7 @@ class Length(object):
         if self.units == "px" or self.units == "":
             return self.amount
         if self.units == "pt":
-            return self.amount * 1.3333
+            return self.amount * 4.0 / 3.0
         if self.units == "pc":
             return self.amount * 16.0
         if self.units == "em":
@@ -997,12 +1023,12 @@ class Length(object):
             if s.units == "":
                 s = s.amount
             else:
-                a = "%.12f" % (s.amount)
+                a = "%.12f" % s.amount
                 if "." in a:
                     a = a.rstrip("0").rstrip(".")
                 return "'%s%s'" % (a, s.units)
         try:
-            s = "%.12f" % (s)
+            s = "%.12f" % s
         except TypeError:
             return str(s)
         if "." in s:
@@ -1020,44 +1046,72 @@ class Color(object):
 
     def __init__(self, *args, **kwargs):
         self.value = 0
-        if len(args) == 0:
-            r = 0
-            g = 0
-            b = 0
-            if "red" in kwargs:
-                r = kwargs["red"]
-            if "green" in kwargs:
-                g = kwargs["green"]
-            if "blue" in kwargs:
-                b = kwargs["blue"]
-            if "r" in kwargs:
-                r = kwargs["r"]
-            if "g" in kwargs:
-                g = kwargs["g"]
-            if "b" in kwargs:
-                b = kwargs["b"]
-            self.value = Color.rgb_to_int(r, g, b)
-        if 1 <= len(args) <= 2:
+
+        arglen = len(args)
+        if arglen == 1:
             v = args[0]
             if isinstance(v, Color):
                 self.value = v.value
             elif isinstance(v, int):
-                self.value = v
+                self.rgb = v
             else:
                 self.value = Color.parse(v)
-            if len(args) == 2:
-                self.opacity = float(args[1])
-        elif len(args) == 3:
+        elif arglen == 2:
+            v = args[0]
+            if isinstance(v, Color):
+                self.value = v.value
+            elif isinstance(v, int):
+                self.rgb = v
+            else:
+                self.value = Color.parse(v)
+            self.opacity = float(args[1])
+        elif arglen == 3:
             r = args[0]
             g = args[1]
             b = args[2]
             self.value = Color.rgb_to_int(r, g, b)
-        elif len(args) == 4:
+        elif arglen == 4:
             r = args[0]
             g = args[1]
             b = args[2]
             opacity = args[3] / 255.0
             self.value = Color.rgb_to_int(r, g, b, opacity)
+        if "red" in kwargs:
+            self.red = kwargs["red"]
+        if "green" in kwargs:
+            self.green = kwargs["green"]
+        if "blue" in kwargs:
+            self.blue = kwargs["blue"]
+        if "alpha" in kwargs:
+            self.alpha = kwargs["alpha"]
+        if "opacity" in kwargs:
+            self.opacity = kwargs["opacity"]
+        if "r" in kwargs:
+            self.red = kwargs["r"]
+        if "g" in kwargs:
+            self.green = kwargs["g"]
+        if "b" in kwargs:
+            self.blue = kwargs["b"]
+        if "rgb" in kwargs:
+            self.rgb = kwargs["rgb"]
+        if "bgr" in kwargs:
+            self.bgr = kwargs["bgr"]
+        if "argb" in kwargs:
+            self.argb = kwargs["argb"]
+        if "rgba" in kwargs:
+            self.rgba = kwargs["rgba"]
+        if "h" in kwargs:
+            self.hue = kwargs["h"]
+        if "s" in kwargs:
+            self.saturation = kwargs["s"]
+        if "l" in kwargs:
+            self.lightness = kwargs["l"]
+        if "hue" in kwargs:
+            self.hue = kwargs["hue"]
+        if "saturation" in kwargs:
+            self.saturation = kwargs["saturation"]
+        if "lightness" in kwargs:
+            self.lightness = kwargs["lightness"]
 
     def __int__(self):
         return self.value
@@ -1068,9 +1122,7 @@ class Color(object):
         return self.hex
 
     def __repr__(self):
-        if self.value is None:
-            return "Color('%s')" % (self.value)
-        return "Color('%s')" % (self.hex)
+        return "Color('%s')" % str(self)
 
     def __eq__(self, other):
         if self is other:
@@ -1081,7 +1133,11 @@ class Color(object):
             second = Color(second)
         if isinstance(second, Color):
             second = second.value
-        return first == second
+        if first is None:
+            return second is None
+        if second is None:
+            return first is None
+        return first & 0xFFFFFFFF == second & 0xFFFFFFFF
 
     def __ne__(self, other):
         return not self == other
@@ -1101,25 +1157,44 @@ class Color(object):
         r = Color.crimp(r)
         g = Color.crimp(g)
         b = Color.crimp(b)
-        a = Color.crimp(opacity * 255.0)
-        if a & 0x80 != 0:
-            a ^= 0x80
-            a <<= 24
-            a = ~a
-            a ^= 0x7FFFFFFF
-        else:
-            a <<= 24
-        r <<= 16
-        g <<= 8
+        a = int(round(opacity * 255.0))
+        a = Color.crimp(a)
+        r <<= 24
+        g <<= 16
+        b <<= 8
         c = r | g | b | a
         return c
 
     @staticmethod
     def hsl_to_int(h, s, l, opacity=1.0):
-        c = Color()
-        c.opacity = opacity
-        c.hsl = h, s, l
-        return c.value
+        def hue_2_rgb(v1, v2, vh):
+            if vh < 0:
+                vh += 1
+            if vh > 1:
+                vh -= 1
+            if 6.0 * vh < 1.0:
+                return v1 + (v2 - v1) * 6.0 * vh
+            if 2.0 * vh < 1:
+                return v2
+            if 3 * vh < 2.0:
+                return v1 + (v2 - v1) * ((2.0 / 3.0) - vh) * 6.0
+            return v1
+
+        if s == 0.0:
+            r = 255.0 * l
+            g = 255.0 * l
+            b = 255.0 * l
+        else:
+            if l < 0.5:
+                v2 = l * (1.0 + s)
+            else:
+                v2 = (l + s) - (s * l)
+            v1 = 2 * l - v2
+            r = 255.0 * hue_2_rgb(v1, v2, h + (1.0 / 3.0))
+            g = 255.0 * hue_2_rgb(v1, v2, h)
+            b = 255.0 * hue_2_rgb(v1, v2, h - (1.0 / 3.0))
+        value = Color.rgb_to_int(r, g, b, opacity=opacity)
+        return value
 
     @staticmethod
     def parse(color_string):
@@ -1445,7 +1520,10 @@ class Color(object):
             return Color.rgb_to_int(255, 255, 0)
         if v == "yellowgreen":
             return Color.rgb_to_int(154, 205, 50)
-        return Color.rgb_to_int(0, 0, 0)
+        try:
+            return int(v)
+        except ValueError:
+            return Color.rgb_to_int(0, 0, 0)
 
     @staticmethod
     def parse_color_hex(hex_string):
@@ -1455,23 +1533,21 @@ class Color(object):
         if size == 8:
             return int(h[:8], 16)
         elif size == 6:
-            s = "{0}".format(h[:6])
-            q = ~int(s, 16) & 0xFFFFFF
-            v = -1 ^ q
+            s = "{0}FF".format(h[:6])
+            v = int(s, 16)
             return v
         elif size == 4:
             s = h[0] + h[0] + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]
             return int(s, 16)
         elif size == 3:
-            s = "{0}{0}{1}{1}{2}{2}".format(h[0], h[1], h[2])
-            q = ~int(s, 16) & 0xFFFFFF
-            v = -1 ^ q
+            s = "{0}{0}{1}{1}{2}{2}FF".format(h[0], h[1], h[2])
+            v = int(s, 16)
             return v
         return Color.rgb_to_int(0, 0, 0)
 
     @staticmethod
     def parse_color_rgb(values):
-        """Parse SVG Color, RGB value declarations """
+        """Parse SVG Color, RGB value declarations"""
         r = int(values[0])
         g = int(values[1])
         b = int(values[2])
@@ -1515,6 +1591,93 @@ class Color(object):
             opacity = 1
         return Color.hsl_to_int(h, s, l, opacity)
 
+    @classmethod
+    def distinct(cls, index):
+        """
+        Produces a deterministic distinct color for the given index.
+        """
+
+        def _pattern(pattern: int):
+            n = int(pattern ** (1.0 / 3.0))
+            pattern -= n * n * n
+            p = [n] * 3
+            if pattern == 0:
+                return p
+            pattern -= 1
+
+            v = int(pattern % 3)
+            pattern = int(pattern // 3)
+            if pattern < n:
+                p[v] = pattern % n
+                return p
+            pattern -= n
+
+            p[v] = pattern // n
+            v += 1
+            p[v % 3] = pattern % n
+            return p
+
+        def _8bit_reverse(r: int):
+            value = r - 1
+            v = 0
+            for i in range(0, 8):
+                v = v | (value & 1)
+                v <<= 1
+                value >>= 1
+            v >>= 1
+            return v & 0xFF
+
+        p = _pattern(index)
+        return Color(
+            _8bit_reverse(p[0]),
+            _8bit_reverse(p[1]),
+            _8bit_reverse(p[2]),
+        )
+
+    @property
+    def rgb(self):
+        if self.value is None:
+            return None
+        return self.value >> 8
+
+    @rgb.setter
+    def rgb(self, rgb):
+        rgb <<= 8
+        rgb |= 0xFF
+        self.value = rgb
+
+    @property
+    def bgr(self):
+        if self.value is None:
+            return None
+        return self.blue << 16 | self.green << 8 | self.red
+
+    @bgr.setter
+    def bgr(self, bgr):
+        self.value = 0
+        self.alpha = 0xFF
+        self.red = bgr & 0xFF
+        self.green = (bgr >> 8) & 0xFF
+        self.blue = (bgr >> 16) & 0xFF
+
+    @property
+    def rgba(self):
+        return self.value
+
+    @rgba.setter
+    def rgba(self, rgba):
+        self.value = rgba
+
+    @property
+    def argb(self):
+        if self.value is None:
+            return None
+        return ((self.value >> 8) & 0xFFFFFF) | (self.alpha << 24)
+
+    @argb.setter
+    def argb(self, argb):
+        self.value = ((argb << 8) & 0xFFFFFF00) | (argb >> 24 & 0xFF)
+
     @property
     def opacity(self):
         return self.alpha / 255.0 if self.value is not None else None
@@ -1529,78 +1692,70 @@ class Color(object):
 
     @property
     def alpha(self):
-        return (self.value >> 24) & 0xFF if self.value is not None else None
+        return self.value & 0xFF if self.value is not None else None
 
     @alpha.setter
     def alpha(self, a):
         if self.value is None:
             raise ValueError
         a = Color.crimp(a)
-        self.value &= 0xFFFFFF
-        self.value = int(self.value)
-        if a & 0x80 != 0:
-            a ^= 0x80
-            a <<= 24
-            a = ~a
-            a ^= 0x7FFFFFFF
-        else:
-            a <<= 24
+        self.value &= ~0xFF
         self.value |= a
 
     @property
     def red(self):
-        return (self.value >> 16) & 0xFF if self.value is not None else None
+        return (self.value >> 24) & 0xFF if self.value is not None else None
 
     @red.setter
     def red(self, r):
         if self.value is None:
             raise ValueError
-        r = int(r & 0xFF)
-        self.value &= ~0xFF0000
-        r <<= 16
-        self.value |= r
+        r = Color.crimp(r)
+        self.value &= ~0xFF000000
+        self.value |= r << 24
 
     @property
     def green(self):
-        return (self.value >> 8) & 0xFF if self.value is not None else None
+        return (self.value >> 16) & 0xFF if self.value is not None else None
 
     @green.setter
     def green(self, g):
         if self.value is None:
             raise ValueError
-        g = int(g & 0xFF)
-        self.value &= ~0xFF00
-        g <<= 8
-        self.value |= g
+        g = Color.crimp(g)
+        self.value &= ~0xFF0000
+        self.value |= g << 16
 
     @property
     def blue(self):
-        return self.value & 0xFF if self.value is not None else None
+        return (self.value >> 8) & 0xFF if self.value is not None else None
 
     @blue.setter
     def blue(self, b):
         if self.value is None:
             raise ValueError
-        b = int(b & 0xFF)
-        self.value &= ~0xFF
-        self.value |= b
+        b = Color.crimp(b)
+        self.value &= ~0xFF00
+        self.value |= b << 8
 
     @property
     def hexa(self):
-        return (
-            "#%02x%02x%02x%02x" % (self.alpha, self.red, self.green, self.blue)
-            if self.value is not None
-            else None
-        )
+        if self.value is None:
+            return None
+        return "#%02x%02x%02x%02x" % (self.red, self.green, self.blue, self.alpha)
+
+    @property
+    def hexrgb(self):
+        if self.value is None:
+            return None
+        return "#%02x%02x%02x" % (self.red, self.green, self.blue)
 
     @property
     def hex(self):
+        if self.value is None:
+            return None
         if self.alpha == 0xFF:
-            return (
-                "#%02x%02x%02x" % (self.red, self.green, self.blue)
-                if self.value is not None
-                else None
-            )
+            return self.hexrgb
         else:
             return self.hexa
 
@@ -1629,7 +1784,7 @@ class Color(object):
             h += 1
         if h > 1:
             h -= 1
-        return h
+        return Angle.turns(h).as_degrees
 
     @hue.setter
     def hue(self, v):
@@ -1793,9 +1948,11 @@ class Color(object):
         r = c1.red - c2.red
         g = c1.green - c2.green
         b = c1.blue - c2.blue
-        return (((512 + red_mean) * r * r) >> 8) + 4 * g * g + (
-            (767 - red_mean) * b * b
-        ) >> 8
+        return (
+            (((512 + red_mean) * r * r) >> 8)
+            + (4 * g * g)
+            + (((767 - red_mean) * b * b) >> 8)
+        )
 
     @staticmethod
     def crimp(v):
@@ -1813,37 +1970,12 @@ class Color(object):
 
     @hsl.setter
     def hsl(self, value):
-        if not isinstance(value, tuple):
+        if not isinstance(value, (tuple, list)):
             return
-        h, s, l = value
-
-        def hue_2_rgb(v1, v2, vh):
-            if vh < 0:
-                vh += 1
-            if vh > 1:
-                vh -= 1
-            if 6.0 * vh < 1.0:
-                return v1 + (v2 - v1) * 6.0 * vh
-            if 2.0 * vh < 1:
-                return v2
-            if 3 * vh < 2.0:
-                return v1 + (v2 - v1) * ((2.0 / 3.0) - vh) * 6.0
-            return v1
-
-        if s == 0.0:
-            r = 255.0 * l
-            g = 255.0 * l
-            b = 255.0 * l
-        else:
-            if l < 0.5:
-                v2 = l * (1.0 + s)
-            else:
-                v2 = (l + s) - (s * l)
-            v1 = 2 * l - v2
-            r = 255.0 * hue_2_rgb(v1, v2, h + (1.0 / 3.0))
-            g = 255.0 * hue_2_rgb(v1, v2, h)
-            b = 255.0 * hue_2_rgb(v1, v2, h - (1.0 / 3.0))
-        self.value = self.rgb_to_int(r, g, b)
+        h = value[0]
+        s = value[1]
+        l = value[2]
+        self.value = Color.hsl_to_int(h, s, l, 1.0)
 
     def distance_to(self, other):
         return Color.distance(self, other)
@@ -1889,7 +2021,7 @@ class Point:
                 self.y = x[1]
                 self.x = x[0]
                 return
-            except TypeError:
+            except (TypeError, IndexError):
                 pass
             try:  # try .imag .real complex values.
                 self.y = x.imag
@@ -1902,7 +2034,7 @@ class Point:
         self.y = y
 
     def __key(self):
-        return (self.x, self.y)
+        return self.x, self.y
 
     def __hash__(self):
         return hash(self.__key())
@@ -1915,7 +2047,13 @@ class Point:
                 other = Point(other)
         except Exception:
             return NotImplemented
-
+        if (
+            isinstance(self.x, Length)
+            or isinstance(self.y, Length)
+            or isinstance(other.x, Length)
+            or isinstance(other.x, Length)
+        ):
+            return self.x == other.x and self.y == other.y
         return abs(self.x - other.x) <= ERROR and abs(self.y - other.y) <= ERROR
 
     def __ne__(self, other):
@@ -1950,12 +2088,12 @@ class Point:
 
     def __str__(self):
         try:
-            x_str = "%.12G" % (self.x)
+            x_str = "%.12G" % self.x
         except TypeError:
             return self.__repr__()
         if "." in x_str:
             x_str = x_str.rstrip("0").rstrip(".")
-        y_str = "%.12G" % (self.y)
+        y_str = "%.12G" % self.y
         if "." in y_str:
             y_str = y_str.rstrip("0").rstrip(".")
         return "%s,%s" % (x_str, y_str)
@@ -2309,7 +2447,7 @@ class Angle(float):
 
     @property
     def as_radians(self):
-        return self
+        return float(self)
 
     @property
     def as_degrees(self):
@@ -2335,7 +2473,7 @@ class Angle(float):
 
 
 class Matrix:
-    """ "
+    """
     Provides svg matrix interfacing.
 
     SVG 7.15.3 defines the matrix form as:
@@ -2362,6 +2500,8 @@ class Matrix:
         elif len_args == 1:
             m = components[0]
             if isinstance(m, str):
+                if not m:
+                    return
                 self.parse(m)
                 self.render(**kwargs)
             else:
@@ -2489,6 +2629,14 @@ class Matrix:
             self.f,
         )
 
+    @property
+    def rotation(self):
+        prx = Point(1, 0)
+        prx *= self
+        origin = Point(0, 0)
+        origin *= self
+        return origin.angle_to(prx)
+
     def parse(self, transform_str):
         """Parses the svg transform string.
 
@@ -2599,7 +2747,7 @@ class Matrix:
         font_size=None,
         font_height=None,
         viewbox=None,
-        **kwargs
+        **kwargs,
     ):
         """
         Provides values to turn trans_x and trans_y values into user units floats rather
@@ -2861,6 +3009,105 @@ class Matrix:
         return v
 
     @classmethod
+    def affine(cls, p1, p2, p4):
+        """
+        Create a matrix which transforms these three ordered points to the clockwise points of the unit-square.
+
+        @param p1:
+        @param p2:
+        @param p4:
+        @return:
+        """
+        x1, y1 = p1
+        x2, y2 = p2
+        x4, y4 = p4
+
+        a = x4 - x1
+        b = x2 - x1
+        c = x1
+        d = y4 - y1
+        e = y2 - y1
+        f = y1
+        return cls(a, d, b, e, c, f)
+
+    @classmethod
+    def perspective(cls, p1, p2, p3, p4):
+        """
+        Create a matrix which transforms these four ordered points to the clockwise points of the unit-square.
+
+        If G and H are very close to 0, this is an affine transformation. If they are not, then the perspective
+        transform requires g and h, but we do not support non-affine transformations.
+
+        @param p1:
+        @param p2:
+        @param p3:
+        @param p4:
+        @return:
+        """
+        x1, y1 = p1
+        x2, y2 = p2
+        x3, y3 = p3
+        x4, y4 = p4
+
+        i = 1
+        try:
+            j = (y1 - y2 + y3 - y4) / (y2 - y3)
+            k = (x1 - x2 + x3 - x4) / (x4 - x3)
+            m = (y4 - y3) / (y2 - y3)
+            n = (x2 - x3) / (x4 - x3)
+
+            h = i * (j - k * m) / (1 - m * n)
+            g = i * (k - j * n) / (1 - m * n)
+        except ZeroDivisionError:
+            h = 0.0
+            g = 0.0
+
+        c = x1 * i
+        f = y1 * i
+        a = x4 * (g + i) - x1 * i
+        b = x2 * (h + i) - x1 * i
+        d = y4 * (g + i) - y1 * i
+        e = y2 * (h + i) - y1 * i
+
+        return cls(a, d, b, e, c, f)
+
+    @classmethod
+    def map(cls, p1, p2, p3, p4, p5, p6, p7, p8):
+        """
+        Create a matrix which transforms these four ordered points to equivalent points for the other 4 ordered points.
+
+        If G and H are very close to 0, this is an affine transformation. If they are not, then the perspective
+        transform requires g and h, but we do not support non-affine transformations.
+
+        @param p1:
+        @param p2:
+        @param p3:
+        @param p4:
+        @return:
+        """
+        m1 = Matrix.perspective(p1, p2, p3, p4)
+        m2 = Matrix.perspective(p5, p6, p7, p8)
+        return cls(~m1 * m2)
+
+    @classmethod
+    def map3(cls, p1, p2, p4, p5, p6, p8):
+        """
+        Create a matrix which transforms these three ordered points to map to 3 other ordered points. This does not
+        include p3 or p7 for the ordered squares.
+
+        @param p1:
+        @param p2:
+        @param p4:
+        @param p5:
+        @param p6:
+        @param p8:
+        @return:
+        """
+        m1 = Matrix.affine(p1, p2, p4)
+        m2 = Matrix.affine(p5, p6, p8)
+        return cls(~m1 * m2)
+
+    @classmethod
     def scale(cls, sx=1.0, sy=None):
         if sy is None:
             sy = sx
@@ -2925,9 +3172,9 @@ class Matrix:
         [b d f]   %  [b d f] = [c d 0]
         [0 0 1]      [0 0 1]   [e f 1]
 
-        :param m0: matrix operand
-        :param m1: matrix operand
-        :return: muliplied matrix.
+        :param m: matrix operand
+        :param s: matrix operand
+        :return: multiplied matrix.
         """
         r0 = (
             s.a * m.a + s.c * m.b + s.e * 0,
@@ -2944,24 +3191,48 @@ class Matrix:
 
 
 class Viewbox:
-    def __init__(self, viewbox, preserve_aspect_ratio=None):
+    def __init__(self, *args, **kwargs):
         """
         Viewbox controls the scaling between the drawing size view that is observing that drawing.
 
         :param viewbox: either values or viewbox attribute or a Viewbox object
-        :param preserve_aspect_ratio: preserveAspectRatio
+        :param preserveAspectRatio or preserve_aspect_ratio: preserveAspectRatio
         """
         self.x = None
         self.y = None
         self.width = None
         self.height = None
-        self.preserve_aspect_ratio = preserve_aspect_ratio
-        if isinstance(viewbox, dict):
-            self.property_by_values(viewbox)
-        elif isinstance(viewbox, Viewbox):
-            self.property_by_object(viewbox)
-        else:
-            self.set_viewbox(viewbox)
+        self.preserve_aspect_ratio = None
+        if args and len(args) <= 2:
+            viewbox = args[0]
+            if isinstance(viewbox, dict):
+                self.property_by_values(viewbox)
+            elif isinstance(viewbox, Viewbox):
+                self.property_by_object(viewbox)
+            else:
+                self.set_viewbox(viewbox)
+            if len(args) == 2:
+                self.preserve_aspect_ratio = args[1]
+        elif len(args) == 4:
+            self.x = float(args[0])
+            self.y = float(args[1])
+            self.width = float(args[2])
+            self.height = float(args[3])
+        if kwargs:
+            self.property_by_values(dict(kwargs))
+
+    def __eq__(self, other):
+        if not isinstance(other, Viewbox):
+            return False
+        if self.x != other.x:
+            return False
+        if self.y != other.y:
+            return False
+        if self.width != other.width:
+            return False
+        if self.height != other.height:
+            return False
+        return self.preserve_aspect_ratio == other.preserve_aspect_ratio
 
     def __str__(self):
         return "%s %s %s %s" % (
@@ -2971,6 +3242,23 @@ class Viewbox:
             Length.str(self.height),
         )
 
+    def __repr__(self):
+        values = []
+        if self.x is not None:
+            values.append("%s=%s" % (SVG_ATTR_X, Length.str(self.x)))
+        if self.y is not None:
+            values.append("%s=%s" % (SVG_ATTR_Y, Length.str(self.y)))
+        if self.width is not None:
+            values.append("%s=%s" % (SVG_ATTR_WIDTH, Length.str(self.width)))
+        if self.height is not None:
+            values.append("%s=%s" % (SVG_ATTR_HEIGHT, Length.str(self.height)))
+        if self.preserve_aspect_ratio is not None:
+            values.append(
+                "%s='%s'" % (SVG_ATTR_PRESERVEASPECTRATIO, self.preserve_aspect_ratio)
+            )
+        params = ", ".join(values)
+        return "Viewbox(%s)" % params
+
     def property_by_object(self, obj):
         self.x = obj.x
         self.y = obj.y
@@ -2979,9 +3267,18 @@ class Viewbox:
         self.preserve_aspect_ratio = obj.preserve_aspect_ratio
 
     def property_by_values(self, values):
-        viewbox = values.get(SVG_ATTR_VIEWBOX)
-        if viewbox is not None:
-            self.set_viewbox(viewbox)
+        if SVG_ATTR_VIEWBOX in values:
+            self.set_viewbox(values[SVG_ATTR_VIEWBOX])
+        if SVG_ATTR_X in values:
+            self.x = values[SVG_ATTR_X]
+        if SVG_ATTR_Y in values:
+            self.y = values[SVG_ATTR_Y]
+        if SVG_ATTR_WIDTH in values:
+            self.width = values[SVG_ATTR_WIDTH]
+        if SVG_ATTR_HEIGHT in values:
+            self.height = values[SVG_ATTR_HEIGHT]
+        if "preserve_aspect_ratio" in values:
+            self.preserve_aspect_ratio = values["preserve_aspect_ratio"]
         if SVG_ATTR_PRESERVEASPECTRATIO in values:
             self.preserve_aspect_ratio = values[SVG_ATTR_PRESERVEASPECTRATIO]
 
@@ -3019,18 +3316,25 @@ class Viewbox:
 
         It creates transform commands equal to that viewport expected.
 
-        :param svg_node: dict containing the relevant svg entries.
+        Let e-x, e-y, e-width, e-height be the position and size of the element respectively.
+        Let vb-x, vb-y, vb-width, vb-height be the min-x, min-y, width and height values of the viewBox attribute
+        respectively.
+
+        Let align be the align value of preserveAspectRatio, or 'xMidYMid' if preserveAspectRatio is not defined.
+        Let meetOrSlice be the meetOrSlice value of preserveAspectRatio, or 'meet' if preserveAspectRatio is not defined
+        or if meetOrSlice is missing from this value.
+
+        :param e_x: element_x value
+        :param e_y: element_y value
+        :param e_width: element_width value
+        :param e_height: element_height value
+        :param vb_x: viewbox_x value
+        :param vb_y: viewbox_y value
+        :param vb_width: viewbox_width value
+        :param vb_height: viewbox_height value
+        :param aspect: preserve aspect ratio value
         :return: string of the SVG transform commands to account for the viewbox.
         """
-
-        # Let e-x, e-y, e-width, e-height be the position and size of the element respectively.
-
-        # Let vb-x, vb-y, vb-width, vb-height be the min-x, min-y,
-        # width and height values of the viewBox attribute respectively.
-
-        # Let align be the align value of preserveAspectRatio, or 'xMidYMid' if preserveAspectRatio is not defined.
-        # Let meetOrSlice be the meetOrSlice value of preserveAspectRatio, or 'meet' if preserveAspectRatio is not defined
-        # or if meetOrSlice is missing from this value.
         if (
             e_x is None
             or e_y is None
@@ -3163,6 +3467,12 @@ class SVGElement(object):
         self.values[key] = value
         return self
 
+    def write_xml(self, f, **kwargs):
+        write(self, f, **kwargs)
+
+    def string_xml(self):
+        return tostring(self)
+
 
 class Transformable:
     """Any element that is transformable and has a transform property."""
@@ -3228,12 +3538,13 @@ class Transformable:
             self.transform.render(**kwargs)
         return self
 
-    def bbox(self, transformed=True):
+    def bbox(self, transformed=True, with_stroke=False):
         """
         Returns the bounding box of the given object.
 
         :param transformed: whether this is the transformed bounds or default.
-        :return:
+        :param with_stroke: should the stroke-width be included in the bounds.
+        :return: bounding box of the given element
         """
         raise NotImplementedError
 
@@ -3266,7 +3577,8 @@ class GraphicObject:
     def property_by_values(self, values):
         stroke = values.get(SVG_ATTR_STROKE)
         self.stroke = Color(stroke) if stroke is not None else None
-        stroke_opacity = values.get(SVG_ATTR_STROKE_OPACITY)
+        stroke_opacity = values.get("stroke_opacity")
+        stroke_opacity = values.get(SVG_ATTR_STROKE_OPACITY, stroke_opacity)
         if (
             stroke_opacity is not None
             and self.stroke is not None
@@ -3278,7 +3590,8 @@ class GraphicObject:
                 pass
         fill = values.get(SVG_ATTR_FILL)
         self.fill = Color(fill) if fill is not None else None
-        fill_opacity = values.get(SVG_ATTR_FILL_OPACITY)
+        fill_opacity = values.get("fill_opacity")
+        fill_opacity = values.get(SVG_ATTR_FILL_OPACITY, fill_opacity)
         if (
             fill_opacity is not None
             and self.fill is not None
@@ -3288,7 +3601,10 @@ class GraphicObject:
                 self.fill.opacity = float(fill_opacity)
             except ValueError:
                 pass
-        self.stroke_width = Length(values.get(SVG_ATTR_STROKE_WIDTH, 1.0)).value()
+        self.stroke_width = Length(values.get("stroke_width", 1.0)).value()
+        self.stroke_width = Length(
+            values.get(SVG_ATTR_STROKE_WIDTH, self.stroke_width)
+        ).value()
 
     def render(self, **kwargs):
         if isinstance(self.stroke_width, Length):
@@ -3319,18 +3635,23 @@ class GraphicObject:
             if not self.apply:
                 return self.stroke_width
             if self.stroke_width is not None:
+                transform = self.transform
                 if (
                     hasattr(self, "values")
                     and SVG_ATTR_VECTOR_EFFECT in self.values
                     and SVG_VALUE_NON_SCALING_STROKE
                     in self.values[SVG_ATTR_VECTOR_EFFECT]
                 ):
-                    return self.stroke_width  # we are not to scale the stroke.
+                    # If we do not apply scaling stroke we still apply viewport transform.
+                    transform = Matrix(self.values.get("viewport_transform", ""))
                 width = self.stroke_width
-                det = self.transform.determinant
+                det = transform.determinant
                 return width * sqrt(abs(det))
         except AttributeError:
             return self.stroke_width
+
+    def is_degenerate(self):
+        return False
 
 
 class Shape(SVGElement, GraphicObject, Transformable):
@@ -3360,6 +3681,7 @@ class Shape(SVGElement, GraphicObject, Transformable):
     """
 
     def __init__(self, *args, **kwargs):
+        self._strict = True
         Transformable.__init__(self, *args, **kwargs)
         GraphicObject.__init__(self, *args, **kwargs)
         SVGElement.__init__(
@@ -3464,9 +3786,12 @@ class Shape(SVGElement, GraphicObject, Transformable):
             self._calc_lengths(error=error, segments=segments)
         xy = np.empty((len(positions), 2), dtype=float)
         if self._length == 0:
-            i = int(round(positions * (len(segments) - 1)))
-            point = segments[i].point(0.0)
-            xy[:] = point
+            # all segments have 0 length
+            seg_points = np.empty((len(segments), 2), dtype=float)
+            for i, seg in enumerate(segments):
+                seg_points[i] = seg.point(0)
+            indexes = np.round(positions * (len(segments) - 1)).astype(int)
+            xy[:] = seg_points[indexes]
             return xy
 
         # Find which segment the point we search for is located on:
@@ -3476,6 +3801,7 @@ class Shape(SVGElement, GraphicObject, Transformable):
             position_subset = (segment_start <= positions) & (positions < segment_end)
             v0 = positions[position_subset]
             if not len(v0):
+                segment_start = segment_end
                 continue  # Nothing matched.
             d = segment_end - segment_start
             if d == 0:  # This segment is 0 length.
@@ -3551,33 +3877,43 @@ class Shape(SVGElement, GraphicObject, Transformable):
         """
         return Path(self.segments(transformed=transformed)).d(relative=relative)
 
-    def bbox(self, transformed=True):
+    def bbox(self, transformed=True, with_stroke=False):
         """
         Get the bounding box for the given shape.
+
+        :param transformed: whether this is the transformed bounds or default.
+        :param with_stroke: should the stroke-width be included in the bounds.
+        :return: bounding box of the given element
         """
         bbs = [
             seg.bbox()
-            for seg in self.segments(transformed=False)
+            for seg in self.segments(transformed=transformed)
             if not isinstance(Close, Move)
         ]
+
         try:
             xmins, ymins, xmaxs, ymaxs = list(zip(*bbs))
         except ValueError:
             return None  # No bounding box items existed. So no bounding box.
-        xmin = min(xmins)
-        xmax = max(xmaxs)
-        ymin = min(ymins)
-        ymax = max(ymaxs)
-        if transformed:
-            p0 = self.transform.transform_point([xmin, ymin])
-            p1 = self.transform.transform_point([xmin, ymax])
-            p2 = self.transform.transform_point([xmax, ymin])
-            p3 = self.transform.transform_point([xmax, ymax])
-            xmin = min(p0[0], p1[0], p2[0], p3[0])
-            ymin = min(p0[1], p1[1], p2[1], p3[1])
-            xmax = max(p0[0], p1[0], p2[0], p3[0])
-            ymax = max(p0[1], p1[1], p2[1], p3[1])
-        return xmin, ymin, xmax, ymax
+
+        if (
+            with_stroke
+            and self.stroke_width is not None
+            and not (self.stroke is None or self.stroke.value is None)
+        ):
+            if transformed:
+                delta = float(self.implicit_stroke_width) / 2.0
+            else:
+                delta = float(self.stroke_width) / 2.0
+        else:
+            delta = 0.0
+
+        return (
+            min(xmins) - delta,
+            min(ymins) - delta,
+            max(xmaxs) + delta,
+            max(ymaxs) + delta,
+        )
 
     def _init_shape(self, *args):
         """
@@ -3605,18 +3941,46 @@ class Shape(SVGElement, GraphicObject, Transformable):
         """
         Generic pieces of repr shape.
         """
-        if not self.transform.is_identity():
-            values.append("transform=%s" % repr(self.transform))
-        if self.stroke is not None:
-            values.append("stroke='%s'" % self.stroke)
-        if self.fill is not None:
-            values.append("fill='%s'" % self.fill)
+        # Cannot use SVG_ATTR_* for some attributes in repr because they contain hyphens
+        if self.stroke is not None and self.stroke.rgb is not None:
+            values.append("%s='%s'" % (SVG_ATTR_STROKE, self.stroke.hexrgb))
+            if self.stroke.opacity != 1.0:
+                values.append("%s=%s" % ("stroke_opacity", str(self.stroke.opacity)))
+        if self.fill is not None and self.fill.rgb is not None:
+            values.append("%s='%s'" % (SVG_ATTR_FILL, self.fill.hexrgb))
+            if self.fill.opacity != 1.0:
+                values.append("%s=%s" % ("fill_opacity", str(self.fill.opacity)))
         if self.stroke_width is not None and self.stroke_width != 1.0:
-            values.append("stroke_width='%s'" % str(self.stroke_width))
+            values.append("stroke_width=%s" % str(self.stroke_width))
+        if not self.transform.is_identity():
+            values.append("%s=%s" % (SVG_ATTR_TRANSFORM, repr(self.transform)))
         if self.apply is not None and not self.apply:
             values.append("apply=%s" % self.apply)
         if self.id is not None:
-            values.append("id='%s'" % self.id)
+            values.append("%s='%s'" % (SVG_ATTR_ID, self.id))
+
+    def _str_shape(self, values):
+        """
+        Generic pieces of str shape.
+        """
+        if self.stroke is not None and self.stroke.rgb is not None:
+            values.append("%s='%s'" % (SVG_ATTR_STROKE, self.stroke.hexrgb))
+            if self.stroke.opacity != 1.0:
+                values.append(
+                    "%s=%s" % (SVG_ATTR_STROKE_OPACITY, str(self.stroke.opacity))
+                )
+        if self.fill is not None and self.fill.rgb is not None:
+            values.append("%s='%s'" % (SVG_ATTR_FILL, self.fill.hexrgb))
+            if self.fill.opacity != 1.0:
+                values.append("%s=%s" % (SVG_ATTR_FILL_OPACITY, str(self.fill.opacity)))
+        if self.stroke_width is not None and self.stroke_width != 1.0:
+            values.append("%s=%s" % (SVG_ATTR_STROKE_WIDTH, str(self.stroke_width)))
+        if not self.transform.is_identity():
+            values.append("%s=%s" % (SVG_ATTR_TRANSFORM, repr(self.transform)))
+        if self.apply is not None and not self.apply:
+            values.append("apply=%s" % self.apply)
+        if self.id is not None:
+            values.append("%s='%s'" % (SVG_ATTR_ID, self.id))
 
     def _name(self):
         return self.__class__.__name__
@@ -3631,7 +3995,7 @@ class PathSegment:
 
     These segments define a 1:1 relationship with the path_d or path data attribute, denoted in
     SVG by the 'd' attribute. These are moveto, closepath, lineto, and the curves which are cubic
-    bezier curves, quadratic bezier curves, and elliptical arc. These are classed as Move, Close,
+    Bézier curves, quadratic Bézier curves, and elliptical arc. These are classed as Move, Close,
     Line, CubicBezier, QuadraticBezier, and Arc. And in path_d are denoted as M, Z, L, C, Q, A.
 
     There are lowercase versions of these commands. And for C, and Q there are S and T which are
@@ -3639,7 +4003,7 @@ class PathSegment:
     versions of the line command.
 
     The major difference between paths in 1.1 and 2.0 is the use of Z to truncate a command to close.
-    "M0,0C 0,100 100,0 z is valid in 2.0 since the last z replaces the 0,0. These are read by
+    "M0,0C 0,100 100,0 z" is valid in 2.0 since the last z replaces the 0,0. These are read by
     svg.elements but they are not written.
     """
 
@@ -3654,6 +4018,16 @@ class PathSegment:
             self.smooth = True
         self.start = None
         self.end = None
+
+    def __repr__(self):
+        values = []
+        s = self.start
+        if s is not None:
+            values.append("start=%s" % repr(s))
+        e = self.end
+        if e is not None:
+            values.append("end=%s" % repr(e))
+        return "%s(%s)" % (self.__class__.__name__, ", ".join(values))
 
     def __mul__(self, other):
         if isinstance(other, (Matrix, str)):
@@ -3798,6 +4172,110 @@ class PathSegment:
         can be returned."""
         raise NotImplementedError
 
+    def intersect(self, segment):
+        return list(PathSegment.find_intersections(self, segment))
+
+    @staticmethod
+    def find_intersections(
+        segment1,
+        segment2,
+        samples=50,
+        ta=(0.0, 1.0, None),
+        tb=(0.0, 1.0, None),
+        depth=0,
+        enhancements=2,
+        enhance_samples=50,
+    ):
+        """
+        Calculate intersections by linearized polyline intersections with enhancements.
+        We calculate probable intersections by linearizing our segment into `sample` polylines
+        we then find those intersecting segments and the range of t where those intersections
+        could have occurred and then subdivide those segments in a series of enhancements to
+        find their intersections with increased precision.
+
+        This code is fast, but it could fail by both finding a rare phantom intersection (if there
+        is a low or no enhancements) or by failing to find a real intersection. Because the polylines
+        approximation did not intersect in the base case.
+
+        At a resolution of about 1e-15 the intersection calculations become unstable and intersection
+        candidates can duplicate or become lost. We terminate at that point and give the last best
+        guess.
+
+        :param segment1:
+        :param segment2:
+        :param samples:
+        :param ta:
+        :param tb:
+        :param depth:
+        :param enhancements:
+        :param enhance_samples:
+        :return:
+        """
+        assert samples >= 2
+
+        import numpy as np
+
+        a = np.linspace(ta[0], ta[1], num=samples)
+        b = np.linspace(tb[0], tb[1], num=samples)
+        step_a = a[1] - a[0]
+        step_b = b[1] - b[0]
+        j = segment1.npoint(a)
+        k = segment2.npoint(b)
+        j = j[:, 0] + j[:, 1] * 1j
+        k = k[:, 0] + k[:, 1] * 1j
+
+        ax1, bx1 = np.meshgrid(np.real(j[:-1]), np.real(k[:-1]))
+        ax2, bx2 = np.meshgrid(np.real(j[1:]), np.real(k[1:]))
+        ay1, by1 = np.meshgrid(np.imag(j[:-1]), np.imag(k[:-1]))
+        ay2, by2 = np.meshgrid(np.imag(j[1:]), np.imag(k[1:]))
+
+        denom = (by2 - by1) * (ax2 - ax1) - (bx2 - bx1) * (ay2 - ay1)
+        qa = (bx2 - bx1) * (ay1 - by1) - (by2 - by1) * (ax1 - bx1)
+        qb = (ax2 - ax1) * (ay1 - by1) - (ay2 - ay1) * (ax1 - bx1)
+        hits = np.dstack(
+            (
+                denom != 0,  # Cannot be parallel.
+                np.sign(denom) == np.sign(qa),  # D and Qa must have same sign.
+                np.sign(denom) == np.sign(qb),  # D and Qb must have same sign.
+                abs(denom) >= abs(qa),  # D >= Qa (else not between 0 - 1)
+                abs(denom) >= abs(qb),  # D >= Qb (else not between 0 - 1)
+            )
+        ).all(axis=2)
+
+        where_hit = np.argwhere(hits)
+        if len(where_hit) != 1 and step_a < 1e-10:
+            # We're hits are becoming unstable give last best value.
+            if ta[2] is not None and tb[2] is not None:
+                yield ta[2], tb[2]
+            return
+
+        # Calculate the t values for the intersections
+        ta_hit = qa[hits] / denom[hits]
+        tb_hit = qb[hits] / denom[hits]
+
+        for i, hit in enumerate(where_hit):
+
+            at = ta[0] + float(hit[1]) * step_a  # Zoomed min+segment intersected.
+            bt = tb[0] + float(hit[0]) * step_b
+            a_fractional = (
+                ta_hit[i] * step_a
+            )  # Fractional guess within intersected segment
+            b_fractional = tb_hit[i] * step_b
+            if depth == enhancements:
+                # We've enhanced as best as we can, yield the current + segment t-value to our answer
+                yield at + a_fractional, bt + b_fractional
+            else:
+                yield from PathSegment.find_intersections(
+                    segment1,
+                    segment2,
+                    ta=(at, at + step_a, at + a_fractional),
+                    tb=(bt, bt + step_b, bt + b_fractional),
+                    samples=enhance_samples,
+                    depth=depth + 1,
+                    enhancements=enhancements,
+                    enhance_samples=enhance_samples,
+                )
+
 
 class Move(PathSegment):
     """Represents move commands. Moves to a new location without any path distance.
@@ -3857,12 +4335,6 @@ class Move(PathSegment):
                 self.end *= other
         return self
 
-    def __repr__(self):
-        if self.start is None:
-            return "Move(end=%s)" % repr(self.end)
-        else:
-            return "Move(start=%s, end=%s)" % (repr(self.start), repr(self.end))
-
     def __copy__(self):
         return Move(self.start, self.end, relative=self.relative)
 
@@ -3887,6 +4359,10 @@ class Move(PathSegment):
         else:
             raise IndexError
 
+    def bbox(self):
+        """Return the bounding box for a Move which is the end point."""
+        return self.end.x, self.end.y, self.end.x, self.end.y
+
     def d(self, current_point=None, relative=None, smooth=None):
         if (
             current_point is None
@@ -3904,6 +4380,24 @@ class Curve(PathSegment):
         PathSegment.__init__(self, **kwargs)
         self.start = Point(start) if start is not None else None
         self.end = Point(end) if end is not None else None
+
+    def as_circular_arcs(self, error=ERROR, start=0.0, end=1.0):
+        mid = 0.5 * (end - start) + start
+        start_point = self.point(start)
+        mid_point = self.point(mid)
+        end_point = self.point(end)
+        sample_point0 = self.point(0.25 * (end - start) + start)
+        sample_point1 = self.point(0.75 * (end - start) + start)
+        arc = Arc(start=start_point, end=end_point, control=mid_point)
+        radius = Point.distance(start_point, arc.center)
+        r0 = Point.distance(sample_point0, arc.center)
+        r1 = Point.distance(sample_point1, arc.center)
+        current_error = (abs(r0 - radius) + abs(r1 - radius)) / radius
+        if current_error < error:
+            yield arc
+        else:
+            yield from self.as_circular_arcs(error=error, start=start, end=mid)
+            yield from self.as_circular_arcs(error=error, start=mid, end=end)
 
 
 class Linear(PathSegment):
@@ -3966,18 +4460,18 @@ class Linear(PathSegment):
             return 0
 
     def closest_segment_point(self, p, respect_bounds=True):
-        """ Gives the point on the line closest to the given point. """
+        """Gives the point on the line closest to the given point."""
         a = self.start
         b = self.end
-        vAPx = p[0] - a.x
-        vAPy = p[1] - a.y
-        vABx = b.x - a.x
-        vABy = b.y - a.y
-        sqDistanceAB = vABx * vABx + vABy * vABy
-        ABAPproduct = vABx * vAPx + vABy * vAPy
-        if sqDistanceAB == 0:
+        v_ap_x = p[0] - a.x
+        v_ap_y = p[1] - a.y
+        v_ab_x = b.x - a.x
+        v_ab_y = b.y - a.y
+        sq_distance_ab = v_ab_x * v_ab_x + v_ab_y * v_ab_y
+        ab_ap_product = v_ab_x * v_ap_x + v_ab_y * v_ap_y
+        if sq_distance_ab == 0:
             return 0  # Line is point.
-        amount = ABAPproduct / float(sqDistanceAB)
+        amount = ab_ap_product / float(sq_distance_ab)
         if respect_bounds:
             if amount > 1:
                 amount = 1
@@ -3991,20 +4485,9 @@ class Linear(PathSegment):
 
 class Close(Linear):
     """Represents close commands. If this exists at the end of the shape then the shape is closed.
-    the methodology of a single flag close fails in a couple ways. You can have multi-part shapes
+    the methodology of a single flag close fails in a couple ways. You can have multipart shapes
     which can close or not close several times.
     """
-
-    def __repr__(self):
-        if self.start is None and self.end is None:
-            return "Close()"
-        s = self.start
-        if s is not None:
-            s = repr(s)
-        e = self.end
-        if e is not None:
-            e = repr(e)
-        return "Close(start=%s, end=%s)" % (s, e)
 
     def d(self, current_point=None, relative=None, smooth=None):
         if (
@@ -4020,11 +4503,6 @@ class Close(Linear):
 class Line(Linear):
     """Represents line commands."""
 
-    def __repr__(self):
-        if self.start is None:
-            return "Line(end=%s)" % (repr(self.end))
-        return "Line(start=%s, end=%s)" % (repr(self.start), repr(self.end))
-
     def d(self, current_point=None, relative=None, smooth=None):
         if (
             current_point is None
@@ -4037,7 +4515,7 @@ class Line(Linear):
 
 
 class QuadraticBezier(Curve):
-    """Represents Quadratic Bezier commands."""
+    """Represents Quadratic Bézier commands."""
 
     def __init__(self, start, control, end, **kwargs):
         Curve.__init__(self, start, end, **kwargs)
@@ -4107,8 +4585,8 @@ class QuadraticBezier(Curve):
         def _compute_point(position):
             # compute factors
             n_pos = 1 - position
-            pos_2 = position ** 2
-            n_pos_2 = n_pos ** 2
+            pos_2 = position * position
+            n_pos_2 = n_pos * n_pos
             n_pos_pos = n_pos * position
 
             return (
@@ -4127,7 +4605,7 @@ class QuadraticBezier(Curve):
 
     def bbox(self):
         """
-        Returns the bounding box for the quadratic bezier curve.
+        Returns the bounding box for the quadratic Bézier curve.
         """
         n = self.start.x - self.control.x
         d = self.start.x - 2 * self.control.x + self.end.x
@@ -4158,9 +4636,9 @@ class QuadraticBezier(Curve):
         try:
             # For an explanation of this case, see
             # http://www.malczak.info/blog/quadratic-bezier-curve-length/
-            A = 4 * (a.real ** 2 + a.imag ** 2)
+            A = 4 * (a.real * a.real + a.imag * a.imag)
             B = 4 * (a.real * b.real + a.imag * b.imag)
-            C = b.real ** 2 + b.imag ** 2
+            C = b.real * b.real + b.imag * b.imag
 
             Sabc = 2 * sqrt(A + B + C)
             A2 = sqrt(A)
@@ -4171,7 +4649,7 @@ class QuadraticBezier(Curve):
             s = (
                 A32 * Sabc
                 + A2 * B * (Sabc - C2)
-                + (4 * C * A - B ** 2) * log((2 * A2 + BA + Sabc) / (BA + C2))
+                + (4 * C * A - B * B) * log((2 * A2 + BA + Sabc) / (BA + C2))
             ) / (4 * A32)
         except (ZeroDivisionError, ValueError):
             # a_dot_b = a.real * b.real + a.imag * b.imag
@@ -4182,7 +4660,7 @@ class QuadraticBezier(Curve):
                 if k >= 2:
                     s = abs(b) - abs(a)
                 else:
-                    s = abs(a) * (k ** 2 / 2 - k + 1)
+                    s = abs(a) * (k * k / 2 - k + 1)
         return s
 
     def is_smooth_from(self, previous):
@@ -4219,7 +4697,7 @@ class QuadraticBezier(Curve):
 
 
 class CubicBezier(Curve):
-    """Represents Cubic Bezier commands."""
+    """Represents Cubic Bézier commands."""
 
     def __init__(self, start, control1, control2, end, **kwargs):
         Curve.__init__(self, start, end, **kwargs)
@@ -4304,9 +4782,9 @@ class CubicBezier(Curve):
 
         def _compute_point(position):
             # compute factors
-            pos_3 = position ** 3
+            pos_3 = position * position * position
             n_pos = 1 - position
-            n_pos_3 = n_pos ** 3
+            n_pos_3 = n_pos * n_pos * n_pos
             pos_2_n_pos = position * position * n_pos
             n_pos_2_pos = n_pos * n_pos * position
             return (
@@ -4324,7 +4802,7 @@ class CubicBezier(Curve):
             return [Point(*_compute_point(position)) for position in positions]
 
     def bbox(self):
-        """returns the tight fitting bounding box of the bezier curve.
+        """returns the tight-fitting bounding box of the Bézier curve.
         Code by:
         https://github.com/mathandy/svgpathtools
         """
@@ -4340,8 +4818,10 @@ class CubicBezier(Curve):
         local_extremizers = [0, 1]
         a = [c[v] for c in self]
         denom = a[0] - 3 * a[1] + 3 * a[2] - a[3]
-        if abs(denom) >= 1e-12:
-            delta = a[1] ** 2 - (a[0] + a[1]) * a[2] + a[2] ** 2 + (a[0] - a[1]) * a[3]
+        if abs(denom) >= 1e-8:
+            delta = (
+                a[1] * a[1] - (a[0] + a[1]) * a[2] + a[2] * a[2] + (a[0] - a[1]) * a[3]
+            )
             if delta >= 0:  # otherwise no local extrema
                 sqdelta = sqrt(delta)
                 tau = a[0] - 2 * a[1] + a[2]
@@ -4352,7 +4832,12 @@ class CubicBezier(Curve):
                 if 0 < r2 < 1:
                     local_extremizers.append(r2)
         else:
-            local_extremizers.append(0.5)
+            c = a[1] - a[0]
+            b = 2 * (a[0] - 2 * a[1] + a[2])
+            if b != 0:
+                r0 = -c / b
+                if 0 < r0 < 1:
+                    local_extremizers.append(r0)
         local_extrema = [self.point(t)[v] for t in local_extremizers]
         return min(local_extrema), max(local_extrema)
 
@@ -4368,7 +4853,7 @@ class CubicBezier(Curve):
             return abs(
                 3 * (p1 - p0) * (1 - t) ** 2
                 + 6 * (p2 - p1) * (1 - t) * t
-                + 3 * (p3 - p2) * t ** 2
+                + 3 * (p3 - p2) * t**2
             )
 
         return quad(_abs_derivative, 0.0, 1.0, epsabs=error, limit=1000)[0]
@@ -4380,7 +4865,7 @@ class CubicBezier(Curve):
         """Calculate the length of the path up to a certain position"""
         try:
             return self._length_scipy(error)
-        except ImportError:
+        except:  # Fallback on any failure
             return self._length_default(error, min_depth)
 
     def is_smooth_from(self, previous):
@@ -4451,7 +4936,7 @@ class Arc(Curve):
 
         Sweep is a value in t.
         The sweep angle can be a value greater than tau and less than -tau.
-        However if this is the case, conversion back to Path.d() is expected to fail.
+        However, if this is the case, conversion back to Path.d() is expected to fail.
         We can denote these arc events but not as a single command.
 
         start_t + sweep = end_t
@@ -4540,44 +5025,52 @@ class Arc(Curve):
             if control is not None:
                 delta_a = control - self.start
                 delta_b = self.end - control
-                try:
-                    slope_a = delta_a.y / delta_a.x
-                except ZeroDivisionError:
-                    slope_a = float("inf")
-                try:
-                    slope_b = delta_b.y / delta_b.x
-                except ZeroDivisionError:
-                    slope_b = float("inf")
                 ab_mid = Point.towards(self.start, control, 0.5)
                 bc_mid = Point.towards(control, self.end, 0.5)
-                if delta_a.y == 0:  # slope_a == 0
+                if self.start == self.end:
                     cx = ab_mid.x
-                    if delta_b.x == 0:  # slope_b == inf
-                        cy = bc_mid.y
+                    cy = ab_mid.y
+                    self.sweep = tau
+                else:
+                    if abs(delta_a.x) > 1e-12:
+                        slope_a = delta_a.y / delta_a.x
                     else:
-                        cy = bc_mid.y + (bc_mid.x - cx) / slope_b
-                elif delta_b.y == 0:  # slope_b == 0
-                    cx = bc_mid.x
-                    if delta_a.y == 0:  # slope_a == inf
+                        slope_a = float("inf")
+                    if abs(delta_b.x) > 1e-12:
+                        slope_b = delta_b.y / delta_b.x
+                    else:
+                        slope_b = float("inf")
+                    if abs(delta_a.y) < 1e-12:  # slope_a == 0
+                        cx = ab_mid.x
+                        if abs(delta_b.x) < 1e-12:  # slope_b == inf
+                            cy = bc_mid.y
+                        else:
+                            if abs(slope_b) > 1e-12:
+                                cy = bc_mid.y + (bc_mid.x - cx) / slope_b
+                            else:
+                                cy = float("inf")
+                    elif abs(delta_b.y) < 1e-12:  # slope_b == 0
+                        cx = bc_mid.x
+                        if abs(delta_a.y) < 1e-12:  # slope_a == inf
+                            cy = ab_mid.y
+                        else:
+                            cy = ab_mid.y + (ab_mid.x - cx) / slope_a
+                    elif abs(delta_a.x) < 1e-12:  # slope_a == inf
+                        cy = ab_mid.y
+                        cx = slope_b * (bc_mid.y - cy) + bc_mid.x
+                    elif abs(delta_b.x) < 1e-12:  # slope_b == inf
+                        cy = bc_mid.y
+                        cx = slope_a * (ab_mid.y - cy) + ab_mid.x
+                    elif abs(slope_a - slope_b) < 1e-12:
+                        cx = ab_mid.x
                         cy = ab_mid.y
                     else:
-                        cy = ab_mid.y + (ab_mid.x - cx) / slope_a
-                elif delta_a.x == 0:  # slope_a == inf
-                    cy = ab_mid.y
-                    cx = slope_b * (bc_mid.y - cy) + bc_mid.x
-                elif delta_b.x == 0:  # slope_b == inf
-                    cy = bc_mid.y
-                    cx = slope_a * (ab_mid.y - cy) + ab_mid.x
-                elif slope_a == slope_b:
-                    cx = ab_mid.x
-                    cy = ab_mid.y
-                else:
-                    cx = (
-                        slope_a * slope_b * (ab_mid.y - bc_mid.y)
-                        - slope_a * bc_mid.x
-                        + slope_b * ab_mid.x
-                    ) / (slope_b - slope_a)
-                    cy = ab_mid.y - (cx - ab_mid.x) / slope_a
+                        cx = (
+                            slope_a * slope_b * (ab_mid.y - bc_mid.y)
+                            - slope_a * bc_mid.x
+                            + slope_b * ab_mid.x
+                        ) / (slope_b - slope_a)
+                        cy = ab_mid.y - (cx - ab_mid.x) / slope_a
                 self.center = Point(cx, cy)
                 cw = bool(Point.orientation(self.start, control, self.end) == 2)
             elif "r" in kwargs:
@@ -4590,28 +5083,29 @@ class Arc(Curve):
                 if r < hq:
                     kwargs["r"] = r = hq  # Correct potential math domain error.
                 self.center = Point(
-                    mid.x + sqrt(r ** 2 - hq ** 2) * (self.start.y - self.end.y) / q,
-                    mid.y + sqrt(r ** 2 - hq ** 2) * (self.end.x - self.start.x) / q,
+                    mid.x + sqrt(r * r - hq * hq) * (self.start.y - self.end.y) / q,
+                    mid.y + sqrt(r * r - hq * hq) * (self.end.x - self.start.x) / q,
                 )
                 cw = bool(Point.orientation(self.start, self.center, self.end) == 1)
                 if "ccw" in kwargs and kwargs["ccw"] and cw or not cw:
                     # ccw arg exists, is true, and we found the cw center, or we didn't find the cw center.
                     self.center = Point(
-                        mid.x
-                        - sqrt(r ** 2 - hq ** 2) * (self.start.y - self.end.y) / q,
-                        mid.y
-                        - sqrt(r ** 2 - hq ** 2) * (self.end.x - self.start.x) / q,
+                        mid.x - sqrt(r * r - hq * hq) * (self.start.y - self.end.y) / q,
+                        mid.y - sqrt(r * r - hq * hq) * (self.end.x - self.start.x) / q,
                     )
             elif "rx" in kwargs and "ry" in kwargs:
                 # This formulation will assume p1 and p2 are both axis aligned.
-                rx = kwargs["rx"]
-                ry = kwargs["ry"]
+                # rx = kwargs["rx"]
+                # ry = kwargs["ry"]
                 # We will assume rx == abs(self.start.x - self.end.x)
+                self.sweep = tau / 4.0
                 self.center = Point(self.start.x, self.end.y)
                 cw = bool(Point.orientation(self.start, self.center, self.end) == 1)
-                if "ccw" in kwargs and kwargs["ccw"] and cw or not cw:
+                if "scooped" in kwargs and kwargs["scooped"]:
+                    self.sweep = -self.sweep
+                    cw = not cw
+                if ("ccw" in kwargs and kwargs["ccw"] and cw) or not cw:
                     self.center = Point(self.end.x, self.start.y)
-                self.sweep = tau / 4.0
 
         if self.center is None:
             raise ValueError("Not enough values to solve for center.")
@@ -4666,7 +5160,7 @@ class Arc(Curve):
             self.end = self.point_at_t(start_t)
 
     def __repr__(self):
-        return "Arc(%s, %s, %s, %s, %s, %s)" % (
+        return "Arc(start=%s, end=%s, center=%s, prx=%s, pry=%s, sweep=%s)" % (
             repr(self.start),
             repr(self.end),
             repr(self.center),
@@ -4717,9 +5211,7 @@ class Arc(Curve):
                 self.prx *= other
             if self.pry is not None:
                 self.pry *= other
-            if other.value_scale_x() < 0:
-                self.sweep = -self.sweep
-            if other.value_scale_y() < 0:
+            if other.determinant < 0:
                 self.sweep = -self.sweep
         return self
 
@@ -4810,7 +5302,8 @@ class Arc(Curve):
         def ellipse_part_integral(t1, t2, a, b, n=100000):
             # function to integrate
             def f(t):
-                return sqrt(1 - (1 - a ** 2 / b ** 2) * sin(t) ** 2)
+                sint = sin(t)
+                return sqrt(1 - (1 - (a * a) / (b * b)) * sint * sint)
 
             start = min(t1, t2)
             seg_len = abs(t1 - t2) / n
@@ -4822,24 +5315,24 @@ class Arc(Curve):
 
     def _exact_length(self):
         """scipy is not a dependency. However, if scipy exists this function will find the
-        exact arc length. By default .length() delegates to here and on failure uses the
+        exact arc length. .length() delegates to here and on failure uses the
         fallback method."""
         from scipy.special import ellipeinc
 
         a = self.rx
         b = self.ry
+        adb = a / b
+        m = 1 - adb * adb
         phi = self.get_start_t()
-        m = 1 - (a / b) ** 2
         d1 = ellipeinc(phi, m)
         phi = phi + self.sweep
-        m = 1 - (a / b) ** 2
         d2 = ellipeinc(phi, m)
         return b * abs(d2 - d1)
 
     def length(self, error=ERROR, min_depth=MIN_DEPTH):
         """The length of an elliptical arc segment requires numerical
         integration, and in that case it's simpler to just do a geometric
-        approximation, as for cubic bezier curves.
+        approximation, as for cubic Bézier curves.
         """
         if self.sweep == 0:
             return 0
@@ -4854,7 +5347,7 @@ class Arc(Curve):
             return abs(self.rx * self.sweep)
         try:
             return self._exact_length()
-        except ImportError:
+        except:  # Fallback on any failure
             return self._line_length(error=error, min_depth=min_depth)
 
     def _svg_complex_parameterize(
@@ -4931,10 +5424,10 @@ class Arc(Curve):
         vy = (-y1prim - cyprim) / ry
         n = sqrt(ux * ux + uy * uy)
         p = ux
-        theta = degrees(acos(p / n))
-        if uy < 0:
-            theta = -theta
-        theta = theta % 360
+        # theta = degrees(acos(p / n))
+        # if uy < 0:
+        #     theta = -theta
+        # theta = theta % 360
 
         n = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
         p = ux * vx + uy * vy
@@ -4966,12 +5459,12 @@ class Arc(Curve):
         self.pry.matrix_transform(rotate_matrix)
         self.sweep = Angle.degrees(delta).as_radians
 
-    def as_quad_curves(self, arc_required):
+    def as_quad_curves(self, arc_required=None):
         if arc_required is None:
             sweep_limit = tau / 12.0
             arc_required = int(ceil(abs(self.sweep) / sweep_limit))
-            if arc_required == 0:
-                return
+        if arc_required == 0:
+            return
         t_slice = self.sweep / float(arc_required)
 
         current_t = self.get_start_t()
@@ -5005,8 +5498,8 @@ class Arc(Curve):
         if arc_required is None:
             sweep_limit = tau / 12.0
             arc_required = int(ceil(abs(self.sweep) / sweep_limit))
-            if arc_required == 0:
-                return
+        if arc_required == 0:
+            return
         t_slice = self.sweep / float(arc_required)
 
         theta = self.get_rotation()
@@ -5022,9 +5515,7 @@ class Arc(Curve):
         for i in range(0, arc_required):
             next_t = current_t + t_slice
 
-            alpha = (
-                sin(t_slice) * (sqrt(4 + 3 * pow(tan((t_slice) / 2.0), 2)) - 1) / 3.0
-            )
+            alpha = sin(t_slice) * (sqrt(4 + 3 * pow(tan(t_slice / 2.0), 2)) - 1) / 3.0
 
             cos_start_t = cos(current_t)
             sin_start_t = sin(current_t)
@@ -5106,7 +5597,7 @@ class Arc(Curve):
     def point_at_angle(self, angle):
         """
         find the point on the ellipse from the center at the given angle.
-        Note: For non-circular arcs this is different than point(t).
+        Note: For non-circular arcs this is different from point(t).
 
         :param angle: angle from center to find point
         :return: point found
@@ -5177,9 +5668,11 @@ class Arc(Curve):
         return Ellipse(self.center, self.rx, self.ry, self.get_rotation())
 
     def bbox(self):
-        """Find the bounding box of a arc.
+        """Find the bounding box of an arc.
         Code from: https://github.com/mathandy/svgpathtools
         """
+        if self.sweep == 0:
+            return self.start.x, self.start.y, self.end.x, self.end.y
         phi = self.get_rotation().as_radians
         if cos(phi) == 0:
             atan_x = tau / 4.0
@@ -5249,6 +5742,12 @@ class Path(Shape, MutableSequence):
     or beginning sequences without a move. The expectation is that these will eventually be used as part of a valid path
     so these fragment paths are permitted. In some cases these invalid paths will still have consistent path_d values,
     in other cases, there will be no valid methods to reproduce these.
+
+    Instantiation formats:
+
+    Path("d-string", keywords)
+    Path(pathsegment1,...)
+    Path(d="d-string", other keywords)
     """
 
     def __init__(self, *args, **kwargs):
@@ -5257,6 +5756,12 @@ class Path(Shape, MutableSequence):
         self._lengths = None
         self._segments = list()
         if len(args) != 1:
+            for segment in args:
+                if not isinstance(segment, PathSegment):
+                    raise ValueError(
+                        "Object not PathSegment when instantiating a Path: %s"
+                        % segment.__class__.__name__
+                    )
             self._segments.extend(args)
         else:
             s = args[0]
@@ -5279,6 +5784,8 @@ class Path(Shape, MutableSequence):
             elif isinstance(s, PathSegment):
                 self._segments.append(s)
         if SVG_ATTR_DATA in self.values:
+            # Not sure what the purpose of pathd_loaded is.
+            # It is only set and checked here, and you cannot have "d" attribute more than once anyway
             if not self.values.get("pathd_loaded", False):
                 self.parse(self.values[SVG_ATTR_DATA])
                 self.values["pathd_loaded"] = True
@@ -5338,7 +5845,7 @@ class Path(Shape, MutableSequence):
         Connection 0 is the connection between getitem(0) and getitem(1)
 
         prefer_second is for those cases where failing the connection requires replacing
-        a existing value. It will prefer the authority of right side, second value.
+        an existing value. It will prefer the authority of right side, second value.
         """
         if index < 0 or index + 1 >= len(self._segments):
             return  # This connection doesn't exist.
@@ -5433,8 +5940,7 @@ class Path(Shape, MutableSequence):
             values.append(", ".join(repr(x) for x in self._segments))
         self._repr_shape(values)
         params = ", ".join(values)
-        name = self._name()
-        return "%s(%s)" % (name, params)
+        return "%s(%s)" % (self.__class__.__name__, params)
 
     def __eq__(self, other):
         if isinstance(other, str):
@@ -5567,7 +6073,7 @@ class Path(Shape, MutableSequence):
     @property
     def smooth_point(self):
         """Returns the smoothing control point for the smooth commands.
-        With regards to the SVG standard if the last command was a curve the smooth
+        In regard to the SVG standard if the last command was a curve the smooth
         control point is the reflection of the previous control point.
 
         If the last command was not a curve, the smooth_point is coincident with the current.
@@ -5592,150 +6098,205 @@ class Path(Shape, MutableSequence):
     def end(self):
         pass
 
-    def move(self, *points, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
+    def move(self, *points, relative=False, **kwargs):
         start_pos = self.current_point
         end_pos = points[0]
         if end_pos in ("z", "Z"):
             end_pos = self.z_point
-        segment = Move(start_pos, end_pos)
-        segment.relative = relative
-        self.append(segment)
+        self.append(Move(start_pos, end_pos, relative=relative))
         if len(points) > 1:
             self.line(*points[1:], relative=relative)
         return self
 
-    def line(self, *points, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        end_pos = points[0]
-        if end_pos in ("z", "Z"):
-            end_pos = self.z_point
-        segment = Line(start_pos, end_pos)
-        segment.relative = relative
-        self.append(segment)
-        if len(points) > 1:
-            self.line(*points[1:])
+    def line(self, *points, relative=False, **kwargs):
+        for index in range(len(points)):
+            start_pos = self.current_point
+            end_pos = points[index]
+            if end_pos in ("z", "Z"):
+                end_pos = self.z_point
+            self.append(Line(start_pos, end_pos, relative=relative))
         return self
 
-    def vertical(self, *y_points, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        if relative:
-            segment = Line(start_pos, Point(start_pos.x, start_pos.y + y_points[0]))
-        else:
-            segment = Line(start_pos, Point(start_pos.x, y_points[0]))
-        segment.relative = relative
-        self.append(segment)
-        if len(y_points) > 1:
-            self.vertical(*y_points[1:], relative=relative)
+    def vertical(self, *y_points, relative=False, **kwargs):
+        for index in range(len(y_points)):
+            start_pos = self.current_point
+            if relative:
+                self.append(
+                    Line(
+                        start_pos,
+                        Point(start_pos.x, start_pos.y + y_points[index]),
+                        relative=relative,
+                    )
+                )
+            else:
+                self.append(
+                    Line(
+                        start_pos,
+                        Point(start_pos.x, y_points[index]),
+                        relative=relative,
+                    )
+                )
         return self
 
-    def horizontal(self, *x_points, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        if relative:
-            segment = Line(start_pos, Point(start_pos.x + x_points[0], start_pos.y))
-            segment.relative = relative
-        else:
-            segment = Line(start_pos, Point(x_points[0], start_pos.y))
-            segment.relative = relative
-        self.append(segment)
-        if len(x_points) > 1:
-            self.horizontal(*x_points[1:], relative=relative)
+    def horizontal(self, *x_points, relative=False, **kwargs):
+        for index in range(len(x_points)):
+            start_pos = self.current_point
+            if relative:
+                self.append(
+                    Line(
+                        start_pos,
+                        Point(start_pos.x + x_points[index], start_pos.y),
+                        relative=relative,
+                    )
+                )
+            else:
+                self.append(
+                    Line(
+                        start_pos,
+                        Point(x_points[index], start_pos.y),
+                        relative=relative,
+                    )
+                )
         return self
 
-    def smooth_quad(self, *points, **kwargs):
+    def smooth_quad(self, *points, relative=False, **kwargs):
         """Smooth curve. First control point is the "reflection" of
         the second control point in the previous path."""
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        control1 = self.smooth_point
-        end_pos = points[0]
-        if end_pos in ("z", "Z"):
-            end_pos = self.z_point
-        segment = QuadraticBezier(start_pos, control1, end_pos)
-        segment.relative = relative
-        segment.smooth = True
-        self.append(segment)
-        if len(points) > 1:
-            self.smooth_quad(*points[1:])
+        for index in range(len(points)):
+            start_pos = self.current_point
+            control1 = self.smooth_point
+            end_pos = points[index]
+            if end_pos in ("z", "Z"):
+                end_pos = self.z_point
+            self.append(
+                QuadraticBezier(
+                    start_pos, control1, end_pos, relative=relative, smooth=True
+                )
+            )
         return self
 
-    def quad(self, *points, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        control = points[0]
-        if control in ("z", "Z"):
-            control = self.z_point
-        end_pos = points[1]
-        if end_pos in ("z", "Z"):
-            end_pos = self.z_point
-        segment = QuadraticBezier(start_pos, control, end_pos)
-        segment.relative = relative
-        segment.smooth = False
-        self.append(segment)
-        if len(points) > 2:
-            self.quad(*points[2:])
+    def quad(self, *points, relative=False, **kwargs):
+        for index in range(0, len(points), 2):
+            start_pos = self.current_point
+            control = points[index]
+            if control in ("z", "Z"):
+                control = self.z_point
+                self.append(
+                    QuadraticBezier(
+                        start_pos, control, control, relative=relative, smooth=False
+                    )
+                )
+                return self
+            end_pos = points[index + 1]
+            if end_pos in ("z", "Z"):
+                end_pos = self.z_point
+            self.append(
+                QuadraticBezier(
+                    start_pos, control, end_pos, relative=relative, smooth=False
+                )
+            )
         return self
 
-    def smooth_cubic(self, *points, **kwargs):
+    def smooth_cubic(self, *points, relative=False, **kwargs):
         """Smooth curve. First control point is the "reflection" of
         the second control point in the previous path."""
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        control1 = self.smooth_point
-        control2 = points[0]
+        for index in range(0, len(points), 2):
+            start_pos = self.current_point
+            control1 = self.smooth_point
+            control2 = points[index]
 
-        if control2 in ("z", "Z"):
-            control2 = self.z_point
-        end_pos = points[1]
-        if end_pos in ("z", "Z"):
-            end_pos = self.z_point
-        segment = CubicBezier(start_pos, control1, control2, end_pos)
-        segment.relative = relative
-        segment.smooth = True
-        self.append(segment)
-        if len(points) > 2:
-            self.smooth_cubic(*points[2:])
+            if control2 in ("z", "Z"):
+                control2 = self.z_point
+                self.append(
+                    CubicBezier(
+                        start_pos,
+                        control1,
+                        control2,
+                        control2,
+                        relative=relative,
+                        smooth=True,
+                    )
+                )
+                return self
+            end_pos = points[index + 1]
+            if end_pos in ("z", "Z"):
+                end_pos = self.z_point
+            self.append(
+                CubicBezier(
+                    start_pos,
+                    control1,
+                    control2,
+                    end_pos,
+                    relative=relative,
+                    smooth=True,
+                )
+            )
         return self
 
-    def cubic(self, *points, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        control1 = points[0]
-        if control1 in ("z", "Z"):
-            control1 = self.z_point
-        control2 = points[1]
-        if control2 in ("z", "Z"):
-            control2 = self.z_point
-        end_pos = points[2]
-        if end_pos in ("z", "Z"):
-            end_pos = self.z_point
-        segment = CubicBezier(start_pos, control1, control2, end_pos)
-        segment.relative = relative
-        segment.smooth = False
-        self.append(segment)
-        if len(points) > 3:
-            self.cubic(*points[3:])
+    def cubic(self, *points, relative=False, **kwargs):
+        for index in range(0, len(points), 3):
+            start_pos = self.current_point
+            control1 = points[index]
+            if control1 in ("z", "Z"):
+                control1 = self.z_point
+                self.append(
+                    CubicBezier(
+                        start_pos,
+                        control1,
+                        control1,
+                        control1,
+                        relative=relative,
+                        smooth=True,
+                    )
+                )
+                return self
+            control2 = points[index + 1]
+            if control2 in ("z", "Z"):
+                control2 = self.z_point
+                self.append(
+                    CubicBezier(
+                        start_pos,
+                        control1,
+                        control2,
+                        control2,
+                        relative=relative,
+                        smooth=True,
+                    )
+                )
+                return self
+            end_pos = points[index + 2]
+            if end_pos in ("z", "Z"):
+                end_pos = self.z_point
+            self.append(
+                CubicBezier(
+                    start_pos,
+                    control1,
+                    control2,
+                    end_pos,
+                    relative=relative,
+                    smooth=False,
+                )
+            )
         return self
 
-    def arc(self, *arc_args, **kwargs):
-        relative = kwargs["relative"] if "relative" in kwargs else False
-        start_pos = self.current_point
-        rx = arc_args[0]
-        ry = arc_args[1]
-        rotation = arc_args[2]
-        arc = arc_args[3]
-        sweep = arc_args[4]
-        end_pos = arc_args[5]
-        if end_pos in ("z", "Z"):
-            end_pos = self.z_point
-        segment = Arc(start_pos, rx, ry, rotation, arc, sweep, end_pos)
-        segment.relative = relative
-        self.append(segment)
-        if len(arc_args) > 6:
-            self.arc(*arc_args[6:])
+    def arc(self, *arc_args, relative=False, **kwargs):
+        for index in range(0, len(arc_args), 6):
+            start_pos = self.current_point
+            rx = arc_args[index]
+            ry = arc_args[index + 1]
+            if rx < 0:
+                rx = abs(rx)
+            if ry < 0:
+                ry = abs(ry)
+            rotation = arc_args[index + 2]
+            arc = arc_args[index + 3]
+            sweep = arc_args[index + 4]
+            end_pos = arc_args[index + 5]
+            if end_pos in ("z", "Z"):
+                end_pos = self.z_point
+            self.append(
+                Arc(start_pos, rx, ry, rotation, arc, sweep, end_pos, relative=relative)
+            )
         return self
 
     def closed(self, relative=False):
@@ -5791,7 +6352,7 @@ class Path(Shape, MutableSequence):
         line to operation just before any non-zero length close.
 
         This is helpful because for some operations like reverse() because the
-        close must located at the very end of the path sequence. But, if it's
+        close must be located at the very end of the path sequence. But, if it's
         in effect a line-to and close, the line-to would need to start the sequence.
 
         But, for some operations this won't matter since it will still result in
@@ -5834,12 +6395,17 @@ class Path(Shape, MutableSequence):
         return len(subpaths)
 
     def as_subpaths(self):
-        last = 0
+        start = 0
         for current, seg in enumerate(self):
-            if current != last and isinstance(seg, Move):
-                yield Subpath(self, last, current - 1)
-                last = current
-        yield Subpath(self, last, len(self) - 1)
+            if isinstance(seg, Move):
+                if current != start:
+                    yield Subpath(self, start, current - 1)
+                    start = current
+            if isinstance(seg, Close):
+                yield Subpath(self, start, current)
+                start = current + 1
+        if start != len(self):
+            yield Subpath(self, start, len(self) - 1)
 
     def as_points(self):
         """Returns the list of defining points within path"""
@@ -5932,7 +6498,7 @@ class Path(Shape, MutableSequence):
 
     def approximate_arcs_with_cubics(self, error=0.1):
         """
-        Iterates through this path and replaces any Arcs with cubic bezier curves.
+        Iterates through this path and replaces any Arcs with cubic Bézier curves.
         """
         sweep_limit = tau * error
         for s in range(len(self) - 1, -1, -1):
@@ -5943,7 +6509,7 @@ class Path(Shape, MutableSequence):
 
     def approximate_arcs_with_quads(self, error=0.1):
         """
-        Iterates through this path and replaces any Arcs with quadratic bezier curves.
+        Iterates through this path and replaces any Arcs with quadratic Bézier curves.
         """
         sweep_limit = tau * error
         for s in range(len(self) - 1, -1, -1):
@@ -5951,6 +6517,15 @@ class Path(Shape, MutableSequence):
             if isinstance(segment, Arc):
                 arc_required = int(ceil(abs(segment.sweep) / sweep_limit))
                 self[s : s + 1] = list(segment.as_quad_curves(arc_required))
+
+    def approximate_bezier_with_circular_arcs(self, error=0.01):
+        """
+        Iterates through this path and replaces any Bézier curves with circular arcs.
+        """
+        for s in range(len(self) - 1, -1, -1):
+            segment = self[s]
+            if isinstance(segment, (QuadraticBezier, CubicBezier)):
+                self[s : s + 1] = list(segment.as_circular_arcs(error=error))
 
 
 class Rect(Shape):
@@ -6034,26 +6609,39 @@ class Rect(Shape):
         if rx == 0 or ry == 0:
             rx = ry = 0
         else:
-            rx = min(rx, self.width / 2.0)
-            ry = min(ry, self.height / 2.0)
+            try:
+                rx = min(rx, self.width / 2.0)
+                ry = min(ry, self.height / 2.0)
+            except ValueError:
+                pass  # If width is in inches and rx is in units, this is unsolvable without knowing the ppi
         self.rx = rx
         self.ry = ry
 
+    def _attrs(self, values):
+        if self.x != 0:
+            values.append("%s=%s" % (SVG_ATTR_X, Length.str(self.x)))
+        if self.y != 0:
+            values.append("%s=%s" % (SVG_ATTR_Y, Length.str(self.y)))
+        if self.width != 0:
+            values.append("%s=%s" % (SVG_ATTR_WIDTH, Length.str(self.width)))
+        if self.height != 0:
+            values.append("%s=%s" % (SVG_ATTR_HEIGHT, Length.str(self.height)))
+        if self.rx != 0:
+            values.append("%s=%s" % (SVG_ATTR_RADIUS_X, Length.str(self.rx)))
+        if self.ry != 0:
+            values.append("%s=%s" % (SVG_ATTR_RADIUS_Y, Length.str(self.ry)))
+
     def __repr__(self):
         values = []
-        if self.x != 0:
-            values.append("x=%s" % Length.str(self.x))
-        if self.y != 0:
-            values.append("y=%s" % Length.str(self.y))
-        if self.width != 0:
-            values.append("width=%s" % Length.str(self.width))
-        if self.height != 0:
-            values.append("height=%s" % Length.str(self.height))
-        if self.rx != 0:
-            values.append("rx=%s" % Length.str(self.rx))
-        if self.ry != 0:
-            values.append("ry=%s" % Length.str(self.ry))
+        self._attrs(values)
         self._repr_shape(values)
+        params = ", ".join(values)
+        return "Rect(%s)" % params
+
+    def __str__(self):
+        values = []
+        self._attrs(values)
+        self._str_shape(values)
         params = ", ".join(values)
         return "Rect(%s)" % params
 
@@ -6148,14 +6736,23 @@ class Rect(Shape):
         :param transformed: provide the reified version.
         :return: path_d of shape.
         """
+        scooped = False
         x = self.x
         y = self.y
         width = self.width
         height = self.height
-        if width == 0 or height == 0:
+        if self.is_degenerate():
             return ()  # a computed value of zero for either dimension disables rendering.
         rx = self.rx
         ry = self.ry
+        if not self._strict:
+            if rx < 0 < width and ry < 0 < height:
+                scooped = True
+                rx = abs(rx)
+                ry = abs(ry)
+        if rx < 0 < width or ry < 0 < height:
+            rx = 0
+            ry = 0
         if rx == ry == 0:
             segments = (
                 Move(None, (x, y)),
@@ -6168,18 +6765,31 @@ class Rect(Shape):
             segments = (
                 Move(None, (x + rx, y)),
                 Line((x + rx, y), (x + width - rx, y)),
-                Arc((x + width - rx, y), (x + width, y + ry), rx=rx, ry=ry),
+                Arc(
+                    (x + width - rx, y),
+                    (x + width, y + ry),
+                    rx=rx,
+                    ry=ry,
+                    scooped=scooped,
+                ),
                 Line((x + width, y + ry), (x + width, y + height - ry)),
                 Arc(
                     (x + width, y + height - ry),
                     (x + width - rx, y + height),
                     rx=rx,
                     ry=ry,
+                    scooped=scooped,
                 ),
                 Line((x + width - rx, y + height), (x + rx, y + height)),
-                Arc((x + rx, y + height), (x, y + height - ry), rx=rx, ry=ry),
+                Arc(
+                    (x + rx, y + height),
+                    (x, y + height - ry),
+                    rx=rx,
+                    ry=ry,
+                    scooped=scooped,
+                ),
                 Line((x, y + height - ry), (x, y + ry)),
-                Arc((x, y + ry), (x + rx, y), rx=rx, ry=ry),
+                Arc((x, y + ry), (x + rx, y), rx=rx, ry=ry, scooped=scooped),
                 Close((x + rx, y), (x + rx, y)),
             )
         if not transformed or self.transform.is_identity():
@@ -6196,10 +6806,10 @@ class Rect(Shape):
 
         Skewed and Rotated rectangles cannot be reified.
         """
-        GraphicObject.reify(self)
-        Transformable.reify(self)
         scale_x = self.transform.value_scale_x()
         scale_y = self.transform.value_scale_y()
+        if scale_x * scale_y < 0:
+            return self  # No reification of negative values, gives negative dims.
         translate_x = self.transform.value_trans_x()
         translate_y = self.transform.value_trans_y()
         if (
@@ -6208,6 +6818,8 @@ class Rect(Shape):
             and scale_x != 0
             and scale_y != 0
         ):
+            GraphicObject.reify(self)
+            Transformable.reify(self)
             self.x *= scale_x
             self.y *= scale_y
             self.x += translate_x
@@ -6241,6 +6853,14 @@ class Rect(Shape):
         if isinstance(self.ry, Length):
             self.ry = self.ry.value(relative_length=height, **kwargs)
         return self
+
+    def is_degenerate(self):
+        return (
+            self.width == 0
+            or self.height == 0
+            or self.width is None
+            or self.height is None
+        )
 
 
 class _RoundShape(Shape):
@@ -6297,21 +6917,30 @@ class _RoundShape(Shape):
         if arg_length >= 5:
             self._init_shape(*args[4:])
 
+    def _attrs(self, values):
+        if self.cx is not None:
+            values.append("%s=%s" % (SVG_ATTR_CENTER_X, Length.str(self.cx)))
+        if self.cy is not None:
+            values.append("%s=%s" % (SVG_ATTR_CENTER_Y, Length.str(self.cy)))
+        if self.rx == self.ry or self.ry is None:
+            values.append("%s=%s" % (SVG_ATTR_RADIUS, Length.str(self.rx)))
+        else:
+            values.append("%s=%s" % (SVG_ATTR_RADIUS_X, Length.str(self.rx)))
+            values.append("%s=%s" % (SVG_ATTR_RADIUS_Y, Length.str(self.ry)))
+
     def __repr__(self):
         values = []
-        if self.cx is not None:
-            values.append("cx=%s" % Length.str(self.cx))
-        if self.cy is not None:
-            values.append("cy=%s" % Length.str(self.cy))
-        if self.rx == self.ry or self.ry is None:
-            values.append("r=%s" % Length.str(self.rx))
-        else:
-            values.append("rx=%s" % Length.str(self.rx))
-            values.append("ry=%s" % Length.str(self.ry))
+        self._attrs(values)
         self._repr_shape(values)
         params = ", ".join(values)
-        name = self._name()
-        return "%s(%s)" % (name, params)
+        return "%s(%s)" % (self.__class__.__name__, params)
+
+    def __str__(self):
+        values = []
+        self._attrs(values)
+        self._str_shape(values)
+        params = ", ".join(values)
+        return "%s(%s)" % (self.__class__.__name__, params)
 
     @property
     def implicit_rx(self):
@@ -6370,7 +6999,7 @@ class _RoundShape(Shape):
         # zero for either dimension, or a computed value of auto for both dimensions, disables rendering of the element.
         rx = self.implicit_rx
         ry = self.implicit_ry
-        if rx == 0 or ry == 0:
+        if self.is_degenerate():
             return ()
         center = self.implicit_center
         path.move((self.point_at_t(0)))
@@ -6396,10 +7025,10 @@ class _RoundShape(Shape):
 
         Skewed and Rotated roundshapes cannot be reified.
         """
-        GraphicObject.reify(self)
-        Transformable.reify(self)
-        scale_x = abs(self.transform.value_scale_x())
-        scale_y = abs(self.transform.value_scale_y())
+        scale_x = self.transform.value_scale_x()
+        scale_y = self.transform.value_scale_y()
+        if scale_y * scale_x < 0:
+            return self  # No reification of flipped values.
         translate_x = self.transform.value_trans_x()
         translate_y = self.transform.value_trans_y()
         if (
@@ -6408,6 +7037,8 @@ class _RoundShape(Shape):
             and scale_x != 0
             and scale_y != 0
         ):
+            GraphicObject.reify(self)
+            Transformable.reify(self)
             self.cx *= scale_x
             self.cy *= scale_y
             self.cx += translate_x
@@ -6436,9 +7067,14 @@ class _RoundShape(Shape):
             self.ry = self.ry.value(relative_length=height, **kwargs)
         return self
 
+    def is_degenerate(self):
+        rx = self.implicit_rx
+        ry = self.implicit_ry
+        return rx == 0 or ry == 0
+
     def unit_matrix(self):
         """
-        return the unit matrix which could would transform the unit circle into this ellipse.
+        return the unit matrix which would transform the unit circle into this ellipse.
 
         One of the valid parameterizations for ellipses is that they are all affine transforms of the unit circle.
         This provides exactly such a matrix.
@@ -6476,6 +7112,7 @@ class _RoundShape(Shape):
 
         :param a0: start angle
         :param a1: end angle
+        :param ccw: optional flag to force clockwise or counter-clockwise arc-angles, default is smaller angle
         :return: arc
         """
         if ccw is None:
@@ -6493,7 +7130,7 @@ class _RoundShape(Shape):
     def point_at_angle(self, angle):
         """
         find the point on the ellipse from the center at the given angle.
-        Note: For non-circular arcs this is different than point(t).
+        Note: For non-circular arcs this is different from point(t).
 
         :param angle: angle from center to find point
         :return: point found
@@ -6557,12 +7194,12 @@ class _RoundShape(Shape):
         center = self.implicit_center
         cx = center.x
         cy = center.y
-        cosTheta = cos(rotation)
-        sinTheta = sin(rotation)
-        cosT = cos(t)
-        sinT = sin(t)
-        px = cx + a * cosT * cosTheta - b * sinT * sinTheta
-        py = cy + a * cosT * sinTheta + b * sinT * cosTheta
+        cos_theta = cos(rotation)
+        sin_theta = sin(rotation)
+        cos_t = cos(t)
+        sin_t = sin(t)
+        px = cx + a * cos_t * cos_theta - b * sin_t * sin_theta
+        py = cy + a * cos_t * sin_theta + b * sin_t * cos_theta
         return Point(px, py)
 
     def point(self, position, error=ERROR):
@@ -6570,7 +7207,8 @@ class _RoundShape(Shape):
         find the point that corresponds to given value [0,1].
         Where t=0 is the first point and t=1 is the final point.
 
-        :param position:
+        :param position: position value between 0,1 where value equals the amount through the shape
+        :param error: error permitted in determining point value (unused for this shape)
         :return: point at t
         """
         return self.point_at_t(tau * position)
@@ -6580,8 +7218,8 @@ class _RoundShape(Shape):
         b = self.implicit_ry
         if b > a:
             a, b = b, a
-        h = (a - b) ** 2 / (a + b) ** 2
-        return pi * (a + b) * (1 + (3 * h / (10 + sqrt(4 - 3 * h))))
+        h = ((a - b) * (a - b)) / ((a + b) * (a + b))
+        return tau / 2 * (a + b) * (1 + (3 * h / (10 + sqrt(4 - 3 * h))))
 
 
 class Ellipse(_RoundShape):
@@ -6663,17 +7301,27 @@ class SimpleLine(Shape):
             self.y2 = Length(args[3]).value()
         self._init_shape(*args[4:])
 
+    def _attrs(self, values):
+        if self.x1 is not None:
+            values.append("%s=%s" % (SVG_ATTR_X1, str(self.x1)))
+        if self.y1 is not None:
+            values.append("%s=%s" % (SVG_ATTR_Y1, str(self.y1)))
+        if self.x2 is not None:
+            values.append("%s=%s" % (SVG_ATTR_X2, str(self.x2)))
+        if self.y2 is not None:
+            values.append("%s=%s" % (SVG_ATTR_Y2, str(self.y2)))
+
     def __repr__(self):
         values = []
-        if self.x1 is not None:
-            values.append("x1=%s" % repr(self.x1))
-        if self.y1 is not None:
-            values.append("y1=%s" % repr(self.y1))
-        if self.x2 is not None:
-            values.append("x2=%s" % repr(self.x2))
-        if self.y2 is not None:
-            values.append("y2=%s" % repr(self.y2))
+        self._attrs(values)
         self._repr_shape(values)
+        params = ", ".join(values)
+        return "SimpleLine(%s)" % params
+
+    def __str__(self):
+        values = []
+        self._attrs(values)
+        self._str_shape(values)
         params = ", ".join(values)
         return "SimpleLine(%s)" % params
 
@@ -6719,7 +7367,7 @@ class SimpleLine(Shape):
         if transformed:
             start *= self.transform
             end *= self.transform
-        return (Move(None, start), Line(start, end))
+        return Move(None, start), Line(start, end)
 
     def reify(self):
         """
@@ -6793,7 +7441,7 @@ class _Polyshape(Shape):
                 self.points = list()
                 return
         try:
-            if len(points) == 1:
+            if len(points) == 1 and isinstance(points[0], (list, tuple, str)):
                 points = points[0]
         except TypeError:
             pass
@@ -6815,12 +7463,20 @@ class _Polyshape(Shape):
     def __repr__(self):
         values = []
         if self.points is not None:
-            s = ", ".join(map(str, self.points))
-            values.append("points=(%s)" % repr(s))
+            s = " ".join(map(str, self.points))
+            values.append("%s='%s'" % (SVG_ATTR_POINTS, s))
         self._repr_shape(values)
         params = ", ".join(values)
-        name = self._name()
-        return "%s(%s)" % (name, params)
+        return "%s(%s)" % (self.__class__.__name__, params)
+
+    def __str__(self):
+        values = []
+        if self.points is not None:
+            s = " ".join(map(str, self.points))
+            values.append("%s='%s'" % (SVG_ATTR_POINTS, s))
+        self._str_shape(values)
+        params = ", ".join(values)
+        return "%s(%s)" % (self.__class__.__name__, params)
 
     def __len__(self):
         return len(self.points)
@@ -6843,7 +7499,7 @@ class _Polyshape(Shape):
             points = self.points
         else:
             points = list(map(self.transform.point_in_matrix_space, self.points))
-        if len(points) == 0:
+        if self.is_degenerate():
             return []
         segments = [Move(None, points[0])]
         last = points[0]
@@ -6868,6 +7524,9 @@ class _Polyshape(Shape):
             p *= matrix
         matrix.reset()
         return self
+
+    def is_degenerate(self):
+        return len(self.points) == 0
 
 
 class Polyline(_Polyshape):
@@ -7053,23 +7712,37 @@ class Subpath:
             return slice(start, stop, step)
         return self._numeric_index(index)
 
-    def bbox(self):
-        """returns a bounding box for the input Path"""
+    def bbox(self, transformed=True, with_stroke=False):
+        """returns a bounding box for the subpath"""
+        if transformed:
+            return Path(self).bbox(transformed=transformed, with_stroke=with_stroke)
+
         segments = self._path._segments[self._start : self._end + 1]
         bbs = [seg.bbox() for seg in segments if not isinstance(Close, Move)]
         try:
             xmins, ymins, xmaxs, ymaxs = list(zip(*bbs))
         except ValueError:
             return None  # No bounding box items existed. So no bounding box.
-        xmin = min(xmins)
-        xmax = max(xmaxs)
-        ymin = min(ymins)
-        ymax = max(ymaxs)
-        return xmin, ymin, xmax, ymax
+
+        if (
+            with_stroke
+            and self._path.stroke_width is not None
+            and not (self._path.stroke is None or self._path.stroke.value is None)
+        ):
+            delta = float(self._path.stroke_width) / 2.0
+        else:
+            delta = 0.0
+
+        return (
+            min(xmins) - delta,
+            min(ymins) - delta,
+            max(xmaxs) + delta,
+            max(ymaxs) + delta,
+        )
 
     def d(self, relative=None, smooth=None):
         segments = self._path._segments[self._start : self._end + 1]
-        return Path.svg_d(segments, relative=relative, smooth=None)
+        return Path.svg_d(segments, relative=relative, smooth=smooth)
 
     def _reverse_segments(self, start, end):
         """Reverses segments between the given indexes in the subpath space."""
@@ -7131,7 +7804,6 @@ class Group(SVGElement, Transformable, list):
             s = args[0]
             if isinstance(s, Group):
                 self.extend(list(map(copy, s)))
-                return
         SVGElement.__init__(self, *args, **kwargs)
 
     def __imul__(self, other):
@@ -7151,9 +7823,11 @@ class Group(SVGElement, Transformable, list):
 
     def property_by_object(self, s):
         Transformable.property_by_object(self, s)
+        SVGElement.property_by_object(self, s)
 
     def property_by_values(self, values):
         Transformable.property_by_values(self, values)
+        SVGElement.property_by_values(self, values)
 
     def select(self, conditional=None):
         """
@@ -7165,21 +7839,43 @@ class Group(SVGElement, Transformable, list):
         if conditional is None:
             for subitem in self:
                 yield subitem
-                if isinstance(subitem, Group):
+                if isinstance(subitem, (Group, Use)):
                     for s in subitem.select(conditional):
                         yield s
         else:
             for subitem in self:
                 if conditional(subitem):
                     yield subitem
-                if isinstance(subitem, Group):
+                if isinstance(subitem, (Group, Use)):
                     for s in subitem.select(conditional):
                         yield s
 
     def reify(self):
         Transformable.reify(self)
 
-    def bbox(self, transformed=True):
+    @staticmethod
+    def union_bbox(elements, transformed=True, with_stroke=False):
+        """
+        Returns the union of the bounding boxes for the elements within the iterator.
+
+        :param transformed: Should the children of this object be properly transformed.
+        :param with_stroke: should the stroke-width be included in the bounds of the elements
+        :return: union of all bounding boxes of elements within the iterable.
+        """
+        boxes = []
+        for e in elements:
+            if not hasattr(e, "bbox") or isinstance(e, (Group, Use)):
+                continue
+            box = e.bbox(transformed=transformed, with_stroke=with_stroke)
+            if box is None:
+                continue
+            boxes.append(box)
+        if len(boxes) == 0:
+            return None
+        (xmins, ymins, xmaxs, ymaxs) = zip(*boxes)
+        return min(xmins), min(ymins), max(xmaxs), max(ymaxs)
+
+    def bbox(self, transformed=True, with_stroke=False):
         """
         Returns the bounding box of the given object.
 
@@ -7189,35 +7885,129 @@ class Group(SVGElement, Transformable, list):
         ways.
 
         :param transformed: bounding box of the properly transformed children.
-        :return:
+        :param with_stroke: should the stroke-width be included in the bounds.
+        :return: bounding box of the given element
         """
-        boundary_points = []
-        for e in self.select():
-            if not hasattr(e, 'bbox'):
+        return Group.union_bbox(
+            self.select(),
+            transformed=transformed,
+            with_stroke=with_stroke,
+        )
+
+
+class Use(SVGElement, Transformable, list):
+    """
+    Use elements are defined in svg 5.6
+    https://www.w3.org/TR/SVG11/struct.html#UseElement
+
+    Use is a generic container object group-like that use reference objects,
+    """
+
+    def __init__(self, *args, **kwargs):
+        list.__init__(self)
+        self.x = None
+        self.y = None
+        self.width = None
+        self.height = None
+        Transformable.__init__(self, *args, **kwargs)
+        SVGElement.__init__(
+            self, *args, **kwargs
+        )  # Must go last, triggers, by_object, by_value, by_arg functions.
+
+    def property_by_object(self, s):
+        SVGElement.property_by_object(self, s)
+        Transformable.property_by_object(self, s)
+        self.x = s.x
+        self.y = s.y
+        self.width = s.width
+        self.height = s.height
+
+    def property_by_values(self, values):
+        self.x = Length(values.get(SVG_ATTR_X, 0)).value()
+        self.y = Length(values.get(SVG_ATTR_Y, 0)).value()
+        self.width = Length(values.get(SVG_ATTR_WIDTH, 1)).value()
+        self.height = Length(values.get(SVG_ATTR_HEIGHT, 1)).value()
+        if self.x != 0 or self.y != 0:
+            # If x or y is set, apply this to transform
+            try:
+                values[SVG_ATTR_TRANSFORM] = "%s translate(%s, %s)" % (
+                    values[SVG_ATTR_TRANSFORM],
+                    self.x,
+                    self.y,
+                )
+            except KeyError:
+                values[SVG_ATTR_TRANSFORM] = "translate(%s, %s)" % (
+                    self.x,
+                    self.y,
+                )
+        SVGElement.property_by_values(self, values)
+        Transformable.property_by_values(self, values)
+
+    def render(self, **kwargs):
+        SVGElement.render(self, **kwargs)
+        Transformable.render(self, **kwargs)
+
+    def select(self, conditional=None):
+        """
+        Finds all flattened subobjects of this group for which the conditional returns
+        true.
+
+        :param conditional: function taking element and returns True to include or False if exclude
+        """
+        if conditional is None:
+            for subitem in self:
+                yield subitem
+                if isinstance(subitem, (Group, Use)):
+                    for s in subitem.select(conditional):
+                        yield s
+        else:
+            for subitem in self:
+                if conditional(subitem):
+                    yield subitem
+                if isinstance(subitem, (Group, Use)):
+                    for s in subitem.select(conditional):
+                        yield s
+
+    @staticmethod
+    def union_bbox(elements, transformed=True, with_stroke=False):
+        """
+        Returns the union of the bounding boxes for the elements within the iterator.
+
+        :param transformed: Should the children of this object be properly transformed.
+        :param with_stroke: should the stroke-width be included in the bounds of the elements
+        :return: union of all bounding boxes of elements within the iterable.
+        """
+        boxes = []
+        for e in elements:
+            if not hasattr(e, "bbox") or isinstance(e, (Group, Use)):
                 continue
-            box = e.bbox(False)
+            box = e.bbox(transformed=transformed, with_stroke=with_stroke)
             if box is None:
                 continue
-            top_left = (box[0], box[1])
-            top_right = (box[2], box[1])
-            bottom_left = (box[0], box[3])
-            bottom_right = (box[2], box[3])
-            if transformed:
-                top_left = e.transform.point_in_matrix_space(top_left)
-                top_right = e.transform.point_in_matrix_space(top_right)
-                bottom_left = e.transform.point_in_matrix_space(bottom_left)
-                bottom_right = e.transform.point_in_matrix_space(bottom_right)
-            boundary_points.append(top_left)
-            boundary_points.append(top_right)
-            boundary_points.append(bottom_left)
-            boundary_points.append(bottom_right)
-        if len(boundary_points) == 0:
+            boxes.append(box)
+        if len(boxes) == 0:
             return None
-        xmin = min([e[0] for e in boundary_points])
-        ymin = min([e[1] for e in boundary_points])
-        xmax = max([e[0] for e in boundary_points])
-        ymax = max([e[1] for e in boundary_points])
-        return xmin, ymin, xmax, ymax
+        (xmins, ymins, xmaxs, ymaxs) = zip(*boxes)
+        return min(xmins), min(ymins), max(xmaxs), max(ymaxs)
+
+    def bbox(self, transformed=True, with_stroke=False):
+        """
+        Returns the bounding box of the given object.
+
+        In the case of groups this is the union of all the bounding boxes of all bound children.
+
+        Setting transformed to false, may yield unexpected results if subitems are transformed in non-uniform
+        ways.
+
+        :param transformed: bounding box of the properly transformed children.
+        :param with_stroke: should the stroke-width be included in the bounds.
+        :return: bounding box of the given element
+        """
+        return Use.union_bbox(
+            self.select(),
+            transformed=transformed,
+            with_stroke=with_stroke,
+        )
 
 
 class ClipPath(SVGElement, list):
@@ -7326,7 +8116,7 @@ class Pattern(SVGElement, list):
         return self
 
 
-class SVGText(SVGElement, GraphicObject, Transformable):
+class Text(SVGElement, GraphicObject, Transformable):
     """
     SVG Text are defined in SVG 2.0 Chapter 11
 
@@ -7349,37 +8139,127 @@ class SVGText(SVGElement, GraphicObject, Transformable):
         self.dx = 0
         self.dy = 0
         self.anchor = "start"  # start, middle, end.
-        self.font_family = "san-serif"
-        self.font_size = 16.0  # 16 point font 'normal'
-        self.font_weight = 400.0  # Thin=100, Normal=400, Bold=700
-        self.font_face = ""
-
+        self.font_style = "normal"
+        self.font_variant = "normal"
+        self.font_weight = 400
+        self.font_stretch = "normal"
+        self.font_size = 16.0  # 16px font 'normal' 12pt font
+        self.line_height = 16.0
+        self.font_family = "sans-serif"
         self.path = None
+
         Transformable.__init__(self, *args, **kwargs)
         GraphicObject.__init__(self, *args, **kwargs)
         SVGElement.__init__(self, *args, **kwargs)
 
     def __str__(self):
-        parts = list()
-        parts.append("'%s'" % self.text)
-        parts.append("font_family=%s" % self.font_family)
-        parts.append("anchor=%s" % self.anchor)
-        parts.append("font_size=%d" % self.font_size)
-        parts.append("font_weight=%s" % str(self.font_weight))
-        return "Text(%s)" % (", ".join(parts))
+        values = list()
+        values.append("'%s'" % self.text)
+        values.append("%s='%s'" % (SVG_ATTR_FONT_FAMILY, self.font_family))
+        values.append("%s='%s'" % (SVG_ATTR_FONT_STYLE, self.font_style))
+        values.append("%s='%s'" % (SVG_ATTR_FONT_VARIANT, self.font_variant))
+        values.append("%s='%s'" % (SVG_ATTR_FONT_WEIGHT, str(self.font_weight)))
+        values.append("%s='%s'" % (SVG_ATTR_FONT_STRETCH, self.font_stretch))
+        values.append("%s=%d" % (SVG_ATTR_FONT_SIZE, self.font_size))
+        values.append("%s='%s'" % (SVG_ATTR_TEXT_ANCHOR, self.anchor))
+        if self.x != 0 or self.y != 0:
+            values.append("%s=%s" % (SVG_ATTR_X, self.x))
+            values.append("%s=%s" % (SVG_ATTR_Y, self.y))
+        if self.dx != 0 or self.dy != 0:
+            values.append("%s=%s" % (SVG_ATTR_DX, self.dx))
+            values.append("%s=%s" % (SVG_ATTR_DY, self.dy))
+        if self.stroke is not None:
+            values.append("%s='%s'" % (SVG_ATTR_STROKE, self.stroke))
+        if self.fill is not None:
+            values.append("%s='%s'" % (SVG_ATTR_FILL, self.fill))
+        if self.stroke_width is not None and self.stroke_width != 1.0:
+            values.append("%s=%s" % (SVG_ATTR_STROKE_WIDTH, str(self.stroke_width)))
+        if not self.transform.is_identity():
+            values.append("%s=%s" % (SVG_ATTR_TRANSFORM, repr(self.transform)))
+        if self.id is not None:
+            values.append("%s='%s'" % (SVG_ATTR_ID, self.id))
+        return "Text(%s)" % (", ".join(values))
 
     def __repr__(self):
-        parts = list()
-        parts.append("%s" % self.text)
-        parts.append("font_family=%s" % self.font_family)
-        parts.append("anchor=%s" % self.anchor)
-        parts.append("font_size=%d" % self.font_size)
-        parts.append("font_weight=%s" % str(self.font_weight))
-        return "Text(%s)" % (", ".join(parts))
+        # Cannot use SVG_ATTR_FONT_* or SVG_ATTR_TEXT_ANCHOR for repr because they contain hyphens
+        values = list()
+        values.append("'%s'" % self.text)
+        values.append("font_family='%s'" % self.font_family)
+        if self.font_style != "normal":
+            values.append("font_style='%s'" % self.font_style)
+        if self.font_variant != "normal":
+            values.append("font_variant='%s'" % self.font_variant)
+        values.append("font_weight='%s'" % str(self.font_weight))
+        if self.font_stretch != "normal":
+            values.append("font_stretch='%s'" % self.font_stretch)
+        values.append("font_size=%d" % self.font_size)
+        values.append("text_anchor='%s'" % self.anchor)
+        if self.x != 0 or self.y != 0:
+            values.append("%s=%s" % (SVG_ATTR_X, self.x))
+            values.append("%s=%s" % (SVG_ATTR_Y, self.y))
+        if self.dx != 0 or self.dy != 0:
+            values.append("%s=%s" % (SVG_ATTR_DX, self.dx))
+            values.append("%s=%s" % (SVG_ATTR_DY, self.dy))
+        if self.stroke is not None:
+            values.append("%s='%s'" % (SVG_ATTR_STROKE, self.stroke))
+        if self.fill is not None:
+            values.append("%s='%s'" % (SVG_ATTR_FILL, self.fill))
+        if self.stroke_width is not None and self.stroke_width != 1.0:
+            values.append(
+                "stroke_width=%s" % str(self.stroke_width)
+            )  # Cannot use SVG_ATTR_STROKE_WIDTH for repr because it contains a hyphen
+        if not self.transform.is_identity():
+            values.append("%s=%s" % (SVG_ATTR_TRANSFORM, repr(self.transform)))
+        if self.id is not None:
+            values.append("%s='%s'" % (SVG_ATTR_ID, self.id))
+        return "Text(%s)" % (", ".join(values))
+
+    def __eq__(self, other):
+        if not isinstance(other, Text):
+            return NotImplemented
+        if self.text != other.text:
+            return False
+        if self.width != other.width:
+            return False
+        if self.height != other.height:
+            return False
+        if self.x != other.x:
+            return False
+        if self.y != other.y:
+            return False
+        if self.dx != other.dx:
+            return False
+        if self.dy != other.dy:
+            return False
+        if self.anchor != other.anchor:
+            return False
+        if self.font_style != other.font_style:
+            return False
+        if self.font_variant != other.font_variant:
+            return False
+        if self.font_weight != other.font_weight:
+            return False
+        if self.font_stretch != other.font_stretch:
+            return False
+        if self.font_size != other.font_size:
+            return False
+        if self.line_height != other.line_height:
+            return False
+        if self.font_family != other.font_family:
+            return False
+        if self.font_size != other.font_size:
+            return False
+        return True
+
+    def __ne__(self, other):
+        if not isinstance(other, Text):
+            return NotImplemented
+        return not self == other
 
     def property_by_object(self, s):
         Transformable.property_by_object(self, s)
         GraphicObject.property_by_object(self, s)
+        SVGElement.property_by_object(self, s)
         self.text = s.text
         self.x = s.x
         self.y = s.y
@@ -7389,68 +8269,141 @@ class SVGText(SVGElement, GraphicObject, Transformable):
         self.dy = s.dy
         self.anchor = s.anchor
         self.font_family = s.font_family
-        self.font_size = s.font_size
+        self.font_style = s.font_style
+        self.font_variant = s.font_variant
         self.font_weight = s.font_weight
-        self.font_face = s.font_face
+        self.font_stretch = s.font_stretch
+        self.font_size = s.font_size
+        self.line_height = s.line_height
 
     def parse_font(self, font):
         """
         CSS Fonts 3 has a shorthand font property which serves to provide a single location to define:
-        ‘font-style’, ‘font-variant’, ‘font-weight’, ‘font-stretch’, ‘font-size’, ‘line-height’, and ‘font-family’
+        `font-style`, `font-variant`, `font-weight`, `font-stretch`, `font-size`, `line-height`, and `font-family`
 
         font-style: normal | italic | oblique
         font-variant: normal | small-caps
         font-weight: normal | bold | bolder | lighter | 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900
         font-stretch: normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded
         font-size: <absolute-size> | <relative-size> | <length-percentage>
-        line-height: '/' <‘line-height’>
+        line-height: '/' <`line-height`>
         font-family: [ <family-name> | <generic-family> ] #
-        generic-family:  ‘serif’, ‘sans-serif’, ‘cursive’, ‘fantasy’, and ‘monospace’
+        generic-family:  `serif`, `sans-serif`, `cursive`, `fantasy`, and `monospace`
         """
         # https://www.w3.org/TR/css-fonts-3/#font-prop
-        font_elements = list(*re.findall(REGEX_CSS_FONT, font))
+        match = REGEX_CSS_FONT.match(font)
+        if not match:
+            # This is not a qualified shorthand font.
+            return
+        self.font_style = match.group(1)
+        if self.font_style is None:
+            self.font_style = "normal"
 
-        font_style = font_elements[0]
-        font_variant = font_elements[1]
-        font_weight = font_elements[2]
-        font_stretch = font_elements[3]
-        font_size = font_elements[4]
-        line_height = font_elements[5]
-        font_face = font_elements[6]
-        font_family = font_elements[7]
-        if len(font_weight) > 0:
-            self.font_weight = self.parse_font_weight(font_weight)
-        if len(font_size) > 0:
-            self.font_size = Length(font_size).value()
-        if len(font_face) > 0:
-            if font_face.endswith(","):
-                font_face = font_face[:-1]
-            self.font_face = font_face
+        self.font_variant = match.group(2)
+        if self.font_variant is None:
+            self.font_variant = "normal"
 
-        if len(font_family) > 0:
-            self.font_family = font_family
+        self.font_weight = match.group(3)
+        if self.font_weight is None:
+            self.font_weight = "normal"
 
-    def parse_font_weight(self, weight):
-        if weight == "bold":
+        self.font_stretch = match.group(4)
+        if self.font_stretch is None:
+            self.font_stretch = "normal"
+
+        self.font_size = match.group(5)
+        if self.font_size is None:
+            self.font_size = "12pt"
+        if self.font_size:
+            size = self.font_size
+            self.font_size = Length(self.font_size)
+            try:
+                self.font_size = Length(self.font_size).value()
+                if self.font_size == 0:
+                    self.font_size = size
+            except ValueError:
+                self.font_size = size
+
+        self.line_height = match.group(6)
+        if self.line_height is None:
+            self.line_height = "12pt"
+        if self.line_height:
+            height = self.line_height
+            self.line_height = Length(self.line_height)
+            try:
+                self.line_height = Length(
+                    self.line_height, relative_length=self.font_size
+                ).value()
+                if self.line_height == 0:
+                    self.line_height = height
+            except ValueError:
+                self.line_height = height
+
+        self.font_family = match.group(7)
+
+    @property
+    def font_list(self):
+        return [
+            family[1:-1] if family.startswith('"') or family.startswith("'") else family
+            for family in REGEX_CSS_FONT_FAMILY.findall(self.font_family)
+        ]
+
+    @property
+    def weight(self):
+        """
+        This does not correctly parse weights for bolder or lighter. Those are relative to the previous set
+        font-weight and that is generally unknown in this context.
+        """
+        if self.font_weight == "bold":
             return 700
-        if weight == "normal":
+        if self.font_weight == "normal":
             return 400
         try:
-            return int(weight)
-        except KeyError:
+            return int(self.font_weight)
+        except ValueError:
             return 400
+
+    @property
+    def font_face(self):
+        """
+        Deprecated Fontface.
+        """
+        return ""
 
     def property_by_values(self, values):
         Transformable.property_by_values(self, values)
         GraphicObject.property_by_values(self, values)
-        self.anchor = values.get(SVG_ATTR_TEXT_ANCHOR, self.anchor)
-        self.font_face = values.get(SVG_ATTR_FONT_FACE)
+        SVGElement.property_by_values(self, values)
+
+        self.font_family = values.get("font_family", self.font_family)
         self.font_family = values.get(SVG_ATTR_FONT_FAMILY, self.font_family)
-        self.font_size = Length(values.get(SVG_ATTR_FONT_SIZE, self.font_size)).value()
+
+        self.font_style = values.get("font_style", self.font_style)
+        self.font_style = values.get(SVG_ATTR_FONT_STYLE, self.font_family)
+
+        self.font_variant = values.get("font_variant", self.font_variant)
+        self.font_variant = values.get(SVG_ATTR_FONT_VARIANT, self.font_variant)
+
+        self.font_weight = values.get("font_weight", self.font_weight)
         self.font_weight = values.get(SVG_ATTR_FONT_WEIGHT, self.font_weight)
+        try:
+            self.font_weight = int(self.font_weight)
+        except ValueError:
+            pass
+
+        self.font_stretch = values.get("font_stretch", self.font_stretch)
+        self.font_stretch = values.get(SVG_ATTR_FONT_STRETCH, self.font_stretch)
+
+        self.font_size = Length(values.get("font_size", self.font_size)).value()
+        self.font_size = Length(values.get(SVG_ATTR_FONT_SIZE, self.font_size)).value()
+
+        self.anchor = values.get("text_anchor", self.anchor)
+        self.anchor = values.get(SVG_ATTR_TEXT_ANCHOR, self.anchor)
+
         font = values.get(SVG_ATTR_FONT, None)
         if font is not None:
             self.parse_font(font)
+
         self.text = values.get(SVG_TAG_TEXT, self.text)
         self.x = Length(values.get(SVG_ATTR_X, self.x)).value()
         self.y = Length(values.get(SVG_ATTR_Y, self.y)).value()
@@ -7481,20 +8434,29 @@ class SVGText(SVGElement, GraphicObject, Transformable):
         return self
 
     def __copy__(self):
-        return SVGText(self)
+        return Text(self)
 
-    def bbox(self, transformed=True):
+    def bbox(self, transformed=True, with_stroke=False):
         """
         Get the bounding box for the given text object.
+
+        :param transformed: whether this is the transformed bounds or default.
+        :param with_stroke: should the stroke-width be included in the bounds.
+        :return: bounding box of the given element
         """
         if self.path is not None:
-            return (self.path * self.transform).bbox(transformed=True)
+            return (self.path * self.transform).bbox(
+                transformed=True,
+                with_stroke=with_stroke,
+            )
+
         width = self.width
         height = self.height
         xmin = self.x
         ymin = self.y - height
         xmax = self.x + width
         ymax = self.y
+
         if not hasattr(self, "anchor") or self.anchor == "start":
             pass
         elif self.anchor == "middle":
@@ -7512,10 +8474,31 @@ class SVGText(SVGElement, GraphicObject, Transformable):
             ymin = min(p0[1], p1[1], p2[1], p3[1])
             xmax = max(p0[0], p1[0], p2[0], p3[0])
             ymax = max(p0[1], p1[1], p2[1], p3[1])
-        return xmin, ymin, xmax, ymax
+
+        if (
+            with_stroke
+            and self.stroke_width is not None
+            and not (self.stroke is None or self.stroke.value is None)
+        ):
+            if transformed:
+                delta = float(self.implicit_stroke_width) / 2.0
+            else:
+                delta = float(self.stroke_width) / 2.0
+        else:
+            delta = 0.0
+
+        return (
+            xmin - delta,
+            ymin - delta,
+            xmax + delta,
+            ymax + delta,
+        )
 
 
-class SVGImage(SVGElement, GraphicObject, Transformable):
+SVGText = Text
+
+
+class Image(SVGElement, GraphicObject, Transformable):
     """
     SVG Images are defined in SVG 2.0 12.3
 
@@ -7526,6 +8509,7 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
     def __init__(self, *args, **kwargs):
         self.url = None
         self.data = None
+        self.media_type = None
         self.viewbox = None
         self.preserve_aspect_ratio = None
         self.x = None
@@ -7543,18 +8527,68 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
         )  # Dataurl requires this be processed first.
 
         if self.url is not None:
-            if self.url.startswith("data:image/"):
+            match = REGEX_DATA_URL.match(self.url)
+            if match:
                 # Data URL
-                from base64 import b64decode
+                self.media_type = match.group(1).split(";")
+                self.data = self.url[match.end(1) + 1 :]
+                if "base64" in self.media_type:
+                    from base64 import b64decode
 
-                if self.url.startswith("data:image/png;base64,"):
-                    self.data = b64decode(self.url[22:])
-                elif self.url.startswith("data:image/jpg;base64,"):
-                    self.data = b64decode(self.url[22:])
-                elif self.url.startswith("data:image/jpeg;base64,"):
-                    self.data = b64decode(self.url[23:])
-                elif self.url.startswith("data:image/svg+xml;base64,"):
-                    self.data = b64decode(self.url[26:])
+                    self.data = b64decode(self.data)
+                else:
+                    from urllib.parse import unquote_to_bytes
+
+                    self.data = unquote_to_bytes(self.data)
+
+    def __repr__(self):
+        values = []
+        if self.x != 0:
+            values.append("%s=%s" % (SVG_ATTR_X, Length.str(self.x)))
+        if self.y != 0:
+            values.append("%s=%s" % (SVG_ATTR_Y, Length.str(self.y)))
+        if self.width != "100%":
+            values.append("%s=%s" % (SVG_ATTR_WIDTH, Length.str(self.width)))
+        if self.height != "100%":
+            values.append("%s=%s" % (SVG_ATTR_HEIGHT, Length.str(self.height)))
+        if self.preserve_aspect_ratio is not None:
+            values.append(
+                "%s=%s" % (SVG_ATTR_PRESERVEASPECTRATIO, self.preserve_aspect_ratio)
+            )
+        if self.viewbox is not None:
+            values.append("%s='%s'" % (SVG_ATTR_VIEWBOX, str(self.viewbox)))
+        if self.url is not None:
+            values.append("%s='%s'" % (SVG_HREF, self.url))
+        if not self.transform.is_identity():
+            values.append("transform=%s" % repr(self.transform))
+        params = ", ".join(values)
+        return "Image(%s)" % params
+
+    def __eq__(self, other):
+        if not isinstance(other, Image):
+            return NotImplemented
+        if self.url != other.url:
+            return False
+        if self.data != other.data:
+            return False
+        if self.width != other.width:
+            return False
+        if self.height != other.height:
+            return False
+        if self.x != other.x:
+            return False
+        if self.y != other.y:
+            return False
+        if self.image != other.image:
+            return False
+        if self.viewbox != other.viewbox:
+            return False
+        return self.preserve_aspect_ratio == other.preserve_aspect_ratio
+
+    def __ne__(self, other):
+        if not isinstance(other, Image):
+            return NotImplemented
+        return not self == other
 
     def property_by_object(self, s):
         SVGElement.property_by_object(self, s)
@@ -7598,6 +8632,7 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
     def render(self, **kwargs):
         GraphicObject.render(self, **kwargs)
         Transformable.render(self, **kwargs)
+        SVGElement.render(self, **kwargs)
         width = kwargs.get("width", kwargs.get("relative_length"))
         height = kwargs.get("height", kwargs.get("relative_length"))
         try:
@@ -7616,11 +8651,11 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
 
     def __copy__(self):
         """
-        Copy of SVGImage. This will not copy the .image subobject in a deep manner
+        Copy of Image. This will not copy the .image subobject in a deep manner
         since it's optional that that object will exist or not. As such if using PIL it would
         be required to either say self.image = self.image.copy() or call .load() again.
         """
-        return SVGImage(self)
+        return Image(self)
 
     @property
     def viewbox_transform(self):
@@ -7630,7 +8665,7 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
 
     def load(self, directory=None):
         try:
-            from PIL import Image
+            from PIL import Image as PILImage
 
             if self.data is not None:
                 self.load_data()
@@ -7643,12 +8678,12 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
     def load_data(self):
         try:
             # This code will not activate without PIL/Pillow installed.
-            from PIL import Image
+            from PIL import Image as PILImage
 
             if self.data is not None:
                 from io import BytesIO
 
-                self.image = Image.open(BytesIO(self.data))
+                self.image = PILImage.open(BytesIO(self.data))
             else:
                 return
         except ImportError:
@@ -7658,18 +8693,18 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
     def load_file(self, directory):
         try:
             # This code will not activate without PIL/Pillow installed.
-            from PIL import Image
+            from PIL import Image as PILImage
 
             if self.url is not None:
                 try:
-                    self.image = Image.open(self.url)
+                    self.image = PILImage.open(self.url)
                 except IOError:
                     try:
                         if directory is not None:
                             from os.path import join
 
                             relpath = join(directory, self.url)
-                            self.image = Image.open(relpath)
+                            self.image = PILImage.open(relpath)
                     except IOError:
                         return
         except ImportError:
@@ -7688,9 +8723,13 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
         self.render(width=self.image_width, height=self.image_height)
         self.transform = Matrix(self.viewbox_transform) * self.transform
 
-    def bbox(self, transformed=True):
+    def bbox(self, transformed=True, with_stroke=False):
         """
         Get the bounding box for the given image object
+
+        :param transformed: whether this is the transformed bounds or default.
+        :param with_stroke: There is no stroke for an image so with_stroke is ignored
+        :return: bounding box of the given element
         """
         if self.image_width is None or self.image_height is None:
             p = Point(0, 0)
@@ -7698,6 +8737,7 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
             return p.x, p.y, p.x, p.y
         width = self.image_width
         height = self.image_height
+
         if transformed:
             p = (
                 Point(0, 0) * self.transform,
@@ -7716,10 +8756,27 @@ class SVGImage(SVGElement, GraphicObject, Transformable):
         return min_x, min_y, max_x, max_y
 
 
+SVGImage = Image
+
+
 class Desc(SVGElement):
-    def __init__(self, values, desc=None):
-        self.desc = desc
-        SVGElement.__init__(self, **values)
+    def __init__(self, *args, **values):
+        self.desc = None
+        if values is None:
+            values = dict()
+        SVGElement.__init__(self, *args, **values)
+
+    def __eq__(self, other):
+        if not isinstance(other, Desc):
+            return False
+        return self.desc == other.desc
+
+    def __repr__(self):
+        return "%s('%s')" % (self.__class__.__name__, self.desc)
+
+    def property_by_args(self, *args):
+        if len(args) == 1:
+            self.desc = args[0]
 
     def property_by_object(self, obj):
         SVGElement.property_by_object(self, obj)
@@ -7735,9 +8792,23 @@ SVGDesc = Desc
 
 
 class Title(SVGElement):
-    def __init__(self, values, title=None):
-        self.title = title
-        SVGElement.__init__(self, **values)
+    def __init__(self, *args, **values):
+        self.title = None
+        if values is None:
+            values = dict()
+        SVGElement.__init__(self, *args, **values)
+
+    def __eq__(self, other):
+        if not isinstance(other, Title):
+            return False
+        return self.title == other.title
+
+    def __repr__(self):
+        return "%s('%s')" % (self.__class__.__name__, self.title)
+
+    def property_by_args(self, *args):
+        if len(args) == 1:
+            self.title = args[0]
 
     def property_by_object(self, obj):
         SVGElement.property_by_object(self, obj)
@@ -7845,7 +8916,8 @@ class SVG(Group):
         self.y = Length(self.y).value(relative_length=height, **kwargs)
 
     def elements(self, conditional=None):
-        yield self
+        if conditional is None or conditional(self):
+            yield self
         for q in self.select(conditional):
             yield q
 
@@ -7856,112 +8928,77 @@ class SVG(Group):
         return self.viewbox.transform(self)
 
     @staticmethod
-    def _shadow_iter(tag, elem, children):
-        yield tag, "start", elem
-        try:
-            for t, e, c in children:
-                for shadow_tag, shadow_event, shadow_elem in SVG._shadow_iter(t, e, c):
-                    yield shadow_tag, shadow_event, shadow_elem
-        except ValueError:
-            """
-            Strictly speaking it is possible to reference use from other use objects. If this is an infinite loop
-            we should not block the rendering. Just say we finished. See: W3C, struct-use-12-f
-            """
-            pass
-        yield tag, "end", elem
-
-    @staticmethod
     def _use_structure_parse(source):
         """
         SVG structure pass: parses the svg file such that it creates the structure implied by reused objects in a
         generalized context. Objects ids are read and put into an unparsed shadow tree. <use> objects seamlessly contain
         their definitions.
         """
-        defs = {}
+        event_defs = {}
         parent = None  # Define Root Node.
         children = list()
 
+        # Preprocess iterparse tree. Store all events. Reference all tags.
         for event, elem in iterparse(source, events=("start", "end", "start-ns")):
-            try:
-                tag = elem.tag
-                if tag.startswith("{http://www.w3.org/2000/svg"):
-                    tag = tag[28:]  # Removing namespace. http://www.w3.org/2000/svg:
-            except AttributeError:
-                yield (None, event, elem)
-                continue
-
             if event == "start":
-                attributes = elem.attrib
-                # Create new node.
                 siblings = children  # Parent's children are now my siblings.
                 parent = (parent, children)  # parent is now previous node context
                 children = list()  # new node has no children.
-                node = (tag, elem, children)  # define this node.
+                node = (elem, children)  # define this node.
                 siblings.append(node)  # siblings now includes this node.
+                attributes = elem.attrib
+                if SVG_ATTR_ID in attributes:  # If we have an ID, we save the node.
+                    event_defs[
+                        attributes[SVG_ATTR_ID]
+                    ] = node  # store node value in defs.
+            elif event == "end":
+                parent, children = parent
+            else:
+                children.append((elem, None))
+        nodes = children
 
+        # End preprocess
+
+        # Semiparse the nodes. All nodes are given in iterparse ordering with start-ns, start, and end.
+        # Use values are inlined.
+        def semiparse(nodes):
+            for elem, children in nodes:
+                if children is None:
+                    yield None, "start-ns", elem
+                    continue
+                tag = elem.tag
+                if tag.startswith("{http://www.w3.org/2000/svg"):
+                    tag = tag[28:]  # Removing namespace. http://www.w3.org/2000/svg:
+                yield tag, "start", elem
+                yield from semiparse(children)
                 if SVG_TAG_USE == tag:
                     url = None
-                    if XLINK_HREF in attributes:
-                        url = attributes[XLINK_HREF]
-                    if SVG_HREF in attributes:
-                        url = attributes[SVG_HREF]
+                    semiattr = elem.attrib
+                    if XLINK_HREF in semiattr:
+                        url = semiattr[XLINK_HREF]
+                    if SVG_HREF in semiattr:
+                        url = semiattr[SVG_HREF]
                     if url is not None:
-                        transform = False
                         try:
-                            x = attributes[SVG_ATTR_X]
-                            del attributes[SVG_ATTR_X]
-                            transform = True
-                        except KeyError:
-                            x = "0"
-                        try:
-                            y = attributes[SVG_ATTR_Y]
-                            del attributes[SVG_ATTR_Y]
-                            transform = True
-                        except KeyError:
-                            y = "0"
-                        if transform:
-                            try:
-                                attributes[
-                                    SVG_ATTR_TRANSFORM
-                                ] = "%s translate(%s, %s)" % (
-                                    attributes[SVG_ATTR_TRANSFORM],
-                                    x,
-                                    y,
-                                )
-                            except KeyError:
-                                attributes[SVG_ATTR_TRANSFORM] = "translate(%s, %s)" % (
-                                    x,
-                                    y,
-                                )
-                        yield (tag, event, elem)
-                        try:
-                            shadow_node = defs[url[1:]]
-                            children.append(
-                                shadow_node
-                            )  # Shadow children are children of the use.
-                            for n in SVG._shadow_iter(*shadow_node):
-                                yield n
+                            yield from semiparse([event_defs[url[1:]]])
                         except KeyError:
                             pass  # Failed to find link.
-                else:
-                    yield (tag, event, elem)
-                if SVG_ATTR_ID in attributes:  # If we have an ID, we save the node.
-                    defs[attributes[SVG_ATTR_ID]] = node  # store node value in defs.
-            elif event == "end":
-                yield (tag, event, elem)
-                # event is 'end', pop values.
-                parent, children = parent  # Parent is now node.
+                yield tag, "end", elem
+
+        yield from semiparse(nodes)
 
     @staticmethod
     def parse(
         source,
         reify=True,
         ppi=DEFAULT_PPI,
-        width=1000,
-        height=1000,
+        width=None,
+        height=None,
         color="black",
         transform=None,
         context=None,
+        parse_display_none=False,
+        on_error="ignore",
     ):
         """
         Parses the SVG file. All attributes are things which the SVG document itself could not be aware of, such as
@@ -7975,8 +9012,11 @@ class SVG(Group):
         :param color: the `currentColor` value from outside the current scope.
         :param transform: Any required transformations to be pre-applied to this document
         :param context: Any existing document context.
+        :param parse_display_none: Parse display_none values anyway.
+        :param on_error: Error mode, "ignore", "raise", "stop"
         :return:
         """
+        use = 0
         clip = 0
         root = context
         styles = {}
@@ -7995,12 +9035,12 @@ class SVG(Group):
             """
             SVG element parsing parses the job compiling any parsed elements into their compiled object forms.
             """
-            # print(event, elem)
             if event == "start":
                 stack.append((context, values))
                 if (
-                    SVG_ATTR_DISPLAY in values
-                    and values[SVG_ATTR_DISPLAY] == SVG_VALUE_NONE
+                    not parse_display_none
+                    and SVG_ATTR_DISPLAY in values
+                    and values[SVG_ATTR_DISPLAY].lower() == SVG_VALUE_NONE
                 ):
                     continue  # Values has a display=none. Do not render anything. No Shadow Dom.
                 current_values = values
@@ -8014,10 +9054,12 @@ class SVG(Group):
                     del values[SVG_ATTR_VIEWBOX]
                 if SVG_ATTR_ID in values:
                     del values[SVG_ATTR_ID]
+                if SVG_ATTR_CLASS in values:
+                    del values[SVG_ATTR_CLASS]
                 if SVG_ATTR_CLIP_PATH in values:
                     del values[SVG_ATTR_CLIP_PATH]
 
-                attributes = elem.attrib  # priority; lowest
+                attributes = dict(elem.attrib)  # priority; lowest
                 attributes[SVG_ATTR_TAG] = tag
 
                 # Split any Style block elements into parts; priority medium
@@ -8050,6 +9092,8 @@ class SVG(Group):
                             style += styles[css_tag]
                 # Split style element into parts; priority highest
                 if SVG_ATTR_STYLE in attributes:
+                    if len(style) != 0:
+                        style += ";"
                     style += attributes[SVG_ATTR_STYLE]
 
                 # Process style tag left to right.
@@ -8089,19 +9133,29 @@ class SVG(Group):
                         attributes[SVG_ATTR_TRANSFORM] = attributes[SVG_ATTR_TRANSFORM]
 
                 # All class and attribute properties are compiled.
-
                 values.update(attributes)
+                values[SVG_STRUCT_ATTRIB] = attributes
                 if (
-                    SVG_ATTR_DISPLAY in values
-                    and values[SVG_ATTR_DISPLAY] == SVG_VALUE_NONE
+                    not parse_display_none
+                    and SVG_ATTR_DISPLAY in values
+                    and values[SVG_ATTR_DISPLAY].lower() == SVG_VALUE_NONE
                 ):
-                    continue  # If the attributes flags our values to display=none, stop rendering.
+                    continue  # If the attributes flag our values to display=none, stop rendering.
                 if SVG_NAME_TAG == tag:
                     # The ordering for transformations on the SVG object are:
                     # explicit transform, parent transforms, attribute transforms, viewport transforms
                     s = SVG(values)
-                    s.render(ppi=ppi, width=width, height=height)
-                    height, width = s.width, s.height
+
+                    if width is None:
+                        # If a dim was not provided but a viewbox was, use the viewbox dim as physical size, else 1000
+                        width = (
+                            s.viewbox.width if s.viewbox is not None else 1000
+                        )  # 1000 default no information.
+                    if height is None:
+                        height = s.viewbox.height if s.viewbox is not None else 1000
+
+                    s.render(ppi=ppi, width=width, height=height, viewbox=s.viewbox)
+                    width, height = s.width, s.height
                     if s.viewbox is not None:
                         try:
                             if s.height == 0 or s.width == 0:
@@ -8118,17 +9172,17 @@ class SVG(Group):
                             values[SVG_ATTR_TRANSFORM] += " " + viewport_transform
                         else:
                             values[SVG_ATTR_TRANSFORM] = viewport_transform
+                        values["viewport_transform"] = values[SVG_ATTR_TRANSFORM]
                         width, height = s.viewbox.width, s.viewbox.height
                     if context is None:
                         stack[-1] = (context, values)
                     if context is not None:
                         context.append(s)
                     context = s
-                    if root is None:
-                        root = s
                 elif SVG_TAG_GROUP == tag:
                     s = Group(values)
-                    context.append(s)
+                    if context is not None:
+                        context.append(s)
                     context = s
                     s.render(ppi=ppi, width=width, height=height)
                 elif SVG_TAG_DEFS == tag:
@@ -8140,6 +9194,25 @@ class SVG(Group):
                     context = s  # Non-Rendered
                     s.render(ppi=ppi, width=width, height=height)
                     clip += 1
+                elif SVG_TAG_USE == tag:
+                    s = Use(values)
+                    if SVG_ATTR_TRANSFORM in s.values:
+                        # Update value in case x or y applied.
+                        values[SVG_ATTR_TRANSFORM] = s.values[SVG_ATTR_TRANSFORM]
+                    if SVG_ATTR_X in values:
+                        del values[SVG_ATTR_X]
+                    if SVG_ATTR_Y in values:
+                        del values[SVG_ATTR_Y]
+                    if SVG_ATTR_WIDTH in values:
+                        del values[SVG_ATTR_WIDTH]
+                    if SVG_ATTR_HEIGHT in values:
+                        del values[SVG_ATTR_HEIGHT]
+                    if context is not None:
+                        context.append(s)
+                    context = s
+                    use += 1
+                    if SVG_ATTR_ID in attributes and root is not None and use == 1:
+                        root.objects[attributes[SVG_ATTR_ID]] = s
                 elif SVG_TAG_PATTERN == tag:
                     s = Pattern(values)
                     context = s  # Non-rendered
@@ -8154,9 +9227,13 @@ class SVG(Group):
                     SVG_TAG_RECT,
                     SVG_TAG_IMAGE,
                 ):
+                    parse_error = None
+                    s = None
                     try:
                         if SVG_TAG_PATH == tag:
-                            s = Path(values)
+                            # Delayed path parsing, for partial paths.
+                            s = Path(values, pathd_loaded=True)
+                            s.parse(values.get(SVG_ATTR_DATA, ""))
                         elif SVG_TAG_CIRCLE == tag:
                             s = Circle(values)
                         elif SVG_TAG_ELLIPSE == tag:
@@ -8170,13 +9247,27 @@ class SVG(Group):
                         elif SVG_TAG_RECT == tag:
                             s = Rect(values)
                         else:  # SVG_TAG_IMAGE == tag:
-                            s = SVGImage(values)
-                    except ValueError:
-                        continue
+                            s = Image(values)
+                    except ValueError as e:
+                        parse_error = e
+                        if s is None:
+                            # s was not established we continue without it.
+                            continue
                     s.render(ppi=ppi, width=width, height=height)
                     if reify:
                         s.reify()
-                    context.append(s)
+                    if s.is_degenerate():
+                        continue
+                    if context is not None:
+                        context.append(s)
+                    if parse_error:
+                        # Error was encountered, but s was established and processed.
+                        if on_error == "ignore":
+                            continue
+                        elif on_error == "raise":
+                            raise parse_error
+                        else:  # "stop"
+                            return root
                 elif tag in (
                     SVG_TAG_STYLE,
                     SVG_TAG_TEXT,
@@ -8188,27 +9279,40 @@ class SVG(Group):
                     continue
                 else:
                     s = SVGElement(values)  # SVG Unknown object return as element.
-                    context.append(s)
-
-                # Assign optional linked properties.
-                try:
-                    clip_path_url = s.values.get(SVG_ATTR_CLIP_PATH, None)
-                    if clip_path_url is not None:
-                        clip_path = root.get_element_by_url(clip_path_url)
-                        s.clip_path = clip_path
-                except AttributeError:
-                    pass
-                if clip != 0:
+                    if context is not None:
+                        context.append(s)
+                # If no root was established, s is root.
+                if root is None:
+                    root = s
+                if isinstance(root, SVG):
+                    # Assign optional linked properties.
                     try:
-                        clip_rule = s.values.get(SVG_ATTR_CLIP_RULE, SVG_RULE_NONZERO)
-                        if clip_rule is not None:
-                            s.clip_rule = clip_rule
+                        clip_path_url = s.values.get(SVG_ATTR_CLIP_PATH, None)
+                        if clip_path_url is not None:
+                            clip_path = root.get_element_by_url(clip_path_url)
+                            s.clip_path = clip_path
                     except AttributeError:
                         pass
-                if SVG_ATTR_ID in values and root is not None:
-                    root.objects[attributes[SVG_ATTR_ID]] = s
+                    if clip != 0:
+                        try:
+                            clip_rule = s.values.get(
+                                SVG_ATTR_CLIP_RULE, SVG_RULE_NONZERO
+                            )
+                            if clip_rule is not None:
+                                s.clip_rule = clip_rule
+                        except AttributeError:
+                            pass
+                    if SVG_ATTR_ID in attributes and use == 0:
+                        root.objects[attributes[SVG_ATTR_ID]] = s
             elif event == "end":  # End event.
                 # The iterparse spec makes it clear that internal text data is undefined except at the end.
+                if (
+                    SVG_ATTR_DISPLAY in values
+                    and values[SVG_ATTR_DISPLAY].lower() == SVG_VALUE_NONE
+                ):
+                    # We are in a display=none, do not render this. Pop values and continue.
+                    context, values = stack.pop()
+                    continue
                 s = None
                 if tag in (
                     SVG_TAG_TEXT,
@@ -8218,30 +9322,47 @@ class SVG(Group):
                     SVG_TAG_STYLE,
                 ):
                     attributes = elem.attrib
-                    if SVG_ATTR_ID in values and root is not None:
+                    if SVG_ATTR_ID in attributes and root is not None and use == 0:
                         root.objects[attributes[SVG_ATTR_ID]] = s
                 if tag in (SVG_TAG_TEXT, SVG_TAG_TSPAN):
-                    s = SVGText(values, text=elem.text)
+                    s = Text(values, text=elem.text)
                     s.render(ppi=ppi, width=width, height=height)
                     if reify:
                         s.reify()
-                    context.append(s)
+                    if context is not None:
+                        context.append(s)
                 elif SVG_TAG_DESC == tag:
                     s = Desc(values, desc=elem.text)
-                    context.append(s)
+                    if context is not None:
+                        context.append(s)
                 elif SVG_TAG_TITLE == tag:
                     s = Title(values, title=elem.text)
-                    context.append(s)
+                    if context is not None:
+                        context.append(s)
                 elif SVG_TAG_STYLE == tag:
-                    assignments = list(re.findall(REGEX_CSS_STYLE, elem.text))
+                    textstyle = elem.text
+                    if textstyle is None:
+                        textstyle = ""
+                    textstyle = re.sub(REGEX_CSS_COMMENT, "", textstyle)
+                    assignments = list(re.findall(REGEX_CSS_STYLE, textstyle.strip()))
                     for key, value in assignments:
                         key = key.strip()
                         value = value.strip()
                         for selector in key.split(","):  # Can comma select subitems.
-                            styles[selector.strip()] = value
+                            sel = selector.strip()
+                            if sel not in styles:
+                                styles[sel] = value
+                            else:
+                                if not styles[sel].endswith(";"):
+                                    styles[sel] += ";"
+                                styles[sel] += value
                 elif SVG_TAG_CLIPPATH == tag:
                     clip -= 1
+                elif SVG_TAG_USE == tag:
+                    use -= 1
                 if s is not None:
+                    if root is None:
+                        root = s
                     # Assign optional linked properties.
                     try:
                         clip_path_url = s.values.get(SVG_ATTR_CLIP_PATH, None)
@@ -8263,5 +9384,288 @@ class SVG(Group):
                 context, values = stack.pop()
             elif event == "start-ns":
                 if elem[0] != SVG_ATTR_DATA:
+                    # Rare wc3 test uses a 'd' namespace.
                     values[elem[0]] = elem[1]
         return root
+
+
+def tostring(node):
+    from xml.etree.ElementTree import tostring
+
+    return tostring(_write_node(node), encoding="unicode")
+
+
+def write(node, f, pretty=True, **kwargs):
+    """
+    Gets the write node and writes to the ElementTree.write() function, all options in Element.write() are passed
+    along via this method. encoding, xml_declaration, short_empty_elements, etc.
+    """
+    from xml.etree.ElementTree import ElementTree
+
+    root = _write_node(node)
+    if pretty:
+        _pretty_print(root)
+    tree = ElementTree(root)
+    try:
+        if f.lower().endswith("svgz"):
+            import gzip
+
+            f = gzip.open(f, "wb")
+    except AttributeError:
+        # might be a pathlib.Path()
+        pass
+    tree.write(f, **kwargs)
+
+
+def _write_node(node, xml_tree=None, viewport_transform=None):
+    if hasattr(node, "values"):
+        values = node.values
+        values = node.values.get(SVG_STRUCT_ATTRIB, values)
+    else:
+        values = None
+
+    def subxml(xml_tree, tag):
+        from xml.etree.ElementTree import Element, SubElement
+
+        if xml_tree is None:
+            xml_tree = Element(tag)
+        else:
+            xml_tree = SubElement(xml_tree, tag)
+        for key, value in values.items():
+            if key in (
+                "tag",
+                SVG_STRUCT_ATTRIB,
+                SVG_ATTR_TRANSFORM,
+                SVG_ATTR_FILL,
+                SVG_ATTR_STROKE,
+                SVG_TAG_STYLE,
+            ):
+                continue
+            xml_tree.set(key, str(value))
+        return xml_tree
+
+    if isinstance(node, SVG):
+        if xml_tree is None:
+            xml_tree = subxml(xml_tree, SVG_NAME_TAG)
+            xml_tree.set(SVG_ATTR_VERSION, SVG_VALUE_VERSION)
+            xml_tree.set(SVG_ATTR_XMLNS, SVG_VALUE_XMLNS)
+            xml_tree.set(SVG_ATTR_XMLNS_LINK, SVG_VALUE_XLINK)
+            xml_tree.set(SVG_ATTR_XMLNS_EV, SVG_VALUE_XMLNS_EV)
+        else:
+            xml_tree = subxml(xml_tree, SVG_NAME_TAG)
+        if node.x:
+            xml_tree.set(SVG_ATTR_X, str(node.x))
+        if node.y:
+            xml_tree.set(SVG_ATTR_Y, str(node.y))
+        if node.width:
+            xml_tree.set(SVG_ATTR_WIDTH, str(node.width))
+        if node.height:
+            xml_tree.set(SVG_ATTR_HEIGHT, str(node.height))
+        if node.viewbox:
+            xml_tree.set(SVG_ATTR_VIEWBOX, str(node.viewbox))
+        vt = None
+        try:
+            vt = node.viewbox_transform
+            if vt:
+                m = Matrix(vt)
+                m.inverse()
+                vt = m
+        except ValueError:
+            pass
+        for child in node:
+            _write_node(child, xml_tree, vt)
+    elif isinstance(node, Ellipse):
+        xml_tree = subxml(xml_tree, SVG_TAG_ELLIPSE)
+        if node.cx:
+            xml_tree.set(SVG_ATTR_CENTER_X, str(node.cx))
+        if node.cy:
+            xml_tree.set(SVG_ATTR_CENTER_Y, str(node.cy))
+        if node.rx:
+            xml_tree.set(SVG_ATTR_RADIUS_X, str(node.rx))
+        if node.ry:
+            xml_tree.set(SVG_ATTR_RADIUS_Y, str(node.ry))
+    elif isinstance(node, Circle):
+        xml_tree = subxml(xml_tree, SVG_TAG_CIRCLE)
+        if node.cx:
+            xml_tree.set(SVG_ATTR_CENTER_X, str(node.cx))
+        if node.cy:
+            xml_tree.set(SVG_ATTR_CENTER_Y, str(node.cy))
+        if node.rx:
+            xml_tree.set(SVG_ATTR_RADIUS, str(node.rx))
+    elif isinstance(node, Image):
+        xml_tree = subxml(xml_tree, SVG_TAG_IMAGE)
+        from base64 import b64encode
+        from io import BytesIO
+
+        if node.image is not None:
+            stream = BytesIO()
+            node.image.save(stream, format="PNG")
+            xml_tree.set(
+                "xlink:href",
+                f"data:image/png;base64,{b64encode(stream.getvalue()).decode('utf8')}",
+            )
+        if node.x:
+            xml_tree.set(SVG_ATTR_X, str(node.x))
+        if node.y:
+            xml_tree.set(SVG_ATTR_Y, str(node.y))
+        if node.width:
+            xml_tree.set(SVG_ATTR_WIDTH, str(node.width))
+        if node.height:
+            xml_tree.set(SVG_ATTR_HEIGHT, str(node.height))
+    elif isinstance(node, SimpleLine):
+        xml_tree = subxml(xml_tree, SVG_TAG_LINE)
+        if node.x1:
+            xml_tree.set(SVG_ATTR_X1, str(node.x1))
+        if node.y1:
+            xml_tree.set(SVG_ATTR_Y1, str(node.y1))
+        if node.x2:
+            xml_tree.set(SVG_ATTR_X2, str(node.x2))
+        if node.y2:
+            xml_tree.set(SVG_ATTR_Y2, str(node.y2))
+    elif isinstance(node, Path):
+        xml_tree = subxml(xml_tree, SVG_TAG_PATH)
+        xml_tree.set(SVG_ATTR_DATA, node.d(transformed=False))
+    elif isinstance(node, Polyline):
+        xml_tree = subxml(xml_tree, SVG_TAG_POLYLINE)
+        xml_tree.set(
+            SVG_ATTR_POINTS,
+            " ".join([f"{e[0]} {e[1]}" for e in node.points]),
+        )
+    elif isinstance(node, Polygon):
+        xml_tree = subxml(xml_tree, SVG_TAG_POLYGON)
+        xml_tree.set(
+            SVG_ATTR_POINTS,
+            " ".join([f"{e[0]} {e[1]}" for e in node.points]),
+        )
+    elif isinstance(node, Rect):
+        xml_tree = subxml(xml_tree, SVG_TAG_RECT)
+        if node.x:
+            xml_tree.set(SVG_ATTR_X, str(node.x))
+        if node.y:
+            xml_tree.set(SVG_ATTR_Y, str(node.y))
+        if node.rx:
+            xml_tree.set(SVG_ATTR_RADIUS_X, str(node.rx))
+        if node.ry:
+            xml_tree.set(SVG_ATTR_RADIUS_Y, str(node.ry))
+        if node.width:
+            xml_tree.set(SVG_ATTR_WIDTH, str(node.width))
+        if node.height:
+            xml_tree.set(SVG_ATTR_HEIGHT, str(node.height))
+    elif isinstance(node, Text):
+        xml_tree = subxml(xml_tree, SVG_TAG_TEXT)
+        xml_tree.text = node.text
+        if node.font_family:
+            xml_tree.set(SVG_ATTR_FONT_FAMILY, str(node.font_family))
+        if node.font_style:
+            xml_tree.set(SVG_ATTR_FONT_STYLE, str(node.font_style))
+        if node.font_variant:
+            xml_tree.set(SVG_ATTR_FONT_VARIANT, str(node.font_variant))
+        if node.font_weight:
+            xml_tree.set(SVG_ATTR_FONT_WEIGHT, str(node.font_weight))
+        if node.font_stretch:
+            xml_tree.set(SVG_ATTR_FONT_STRETCH, node.font_stretch)
+        if node.font_size:
+            xml_tree.set(SVG_ATTR_FONT_SIZE, str(node.font_size))
+        if node.line_height:
+            xml_tree.set("line_height", str(node.line_height))
+        if node.anchor:
+            xml_tree.set(SVG_ATTR_TEXT_ANCHOR, node.anchor)
+    elif isinstance(node, Desc):
+        xml_tree = subxml(xml_tree, SVG_TAG_DESC)
+        if node.desc:
+            xml_tree.set(SVG_TAG_DESC, str(node.desc))
+    elif isinstance(node, Title):
+        xml_tree = subxml(xml_tree, SVG_TAG_TITLE)
+        if node.title:
+            xml_tree.set(SVG_TAG_TITLE, str(node.title))
+    elif isinstance(node, Pattern):
+        xml_tree = subxml(xml_tree, SVG_TAG_PATTERN)
+        if node.pattern_transform:
+            xml_tree.set(SVG_ATTR_PATTERN_TRANSFORM, str(node.pattern_transform))
+        if node.pattern_content_units:
+            xml_tree.set(
+                SVG_ATTR_PATTERN_CONTENT_UNITS, str(node.pattern_content_units)
+            )
+        if node.pattern_units:
+            xml_tree.set(SVG_ATTR_PATTERN_UNITS, str(node.pattern_units))
+        if node.preserve_aspect_ratio:
+            xml_tree.set(SVG_ATTR_PRESERVEASPECTRATIO, str(node.preserve_aspect_ratio))
+    elif isinstance(node, Use):
+        # While Use elements are originally their own thing it can't be restored.
+        xml_tree = subxml(xml_tree, SVG_TAG_GROUP)
+        for child in node:
+            _write_node(child, xml_tree, viewport_transform)
+    elif isinstance(node, Group):
+        # This is a structural group node of elements. Recurse call to write values.
+        xml_tree = subxml(xml_tree, SVG_TAG_GROUP)
+        for child in node:
+            _write_node(child, xml_tree, viewport_transform)
+    elif isinstance(node, SVGElement):
+        if SVG_ATTR_TAG in values:
+            xml_tree = subxml(xml_tree, values.get(SVG_ATTR_TAG))
+        else:
+            # Cannot write generic svgelement form
+            return
+    # Write Transform
+    if hasattr(node, "transform") and not isinstance(node, Group):
+        t = node.transform
+        if viewport_transform:
+            t = t * viewport_transform
+        if not t.is_identity():
+            xml_tree.set(
+                SVG_ATTR_TRANSFORM,
+                "matrix(%f, %f, %f, %f, %f, %f)" % (t.a, t.b, t.c, t.d, t.e, t.f),
+            )
+
+    # Write Stroke
+    if hasattr(node, "stroke"):
+        stroke = node.stroke
+        if stroke is not None:
+            stroke_opacity = stroke.opacity
+            stroke = (
+                str(abs(stroke))
+                if stroke is not None and stroke.value is not None
+                else SVG_VALUE_NONE
+            )
+            xml_tree.set(SVG_ATTR_STROKE, str(stroke))
+            if stroke_opacity != 1.0 and stroke_opacity is not None:
+                xml_tree.set(SVG_ATTR_STROKE_OPACITY, str(stroke_opacity))
+
+            try:
+                stroke_width = str(node.stroke_width)
+                xml_tree.set(SVG_ATTR_STROKE_WIDTH, str(stroke_width))
+            except AttributeError:
+                pass
+
+    # Write Fill
+    if hasattr(node, "fill"):
+        fill = node.fill
+        if fill is not None:
+            fill_opacity = fill.opacity
+            fill = (
+                str(abs(fill))
+                if fill is not None and fill.value is not None
+                else SVG_VALUE_NONE
+            )
+            xml_tree.set(SVG_ATTR_FILL, str(fill))
+            if fill_opacity != 1.0 and fill_opacity is not None:
+                xml_tree.set(SVG_ATTR_FILL_OPACITY, str(fill_opacity))
+
+    # Write id
+    if hasattr(node, "id"):
+        if node.id is not None:
+            xml_tree.set(SVG_ATTR_ID, str(node.id))
+
+    return xml_tree
+
+
+def _pretty_print(current, parent=None, index=-1, depth=0):
+    for i, node in enumerate(current):
+        _pretty_print(node, current, i, depth + 1)
+    if parent is not None:
+        if index == 0:
+            parent.text = "\n" + ("\t" * depth)
+        else:
+            parent[index - 1].tail = "\n" + ("\t" * depth)
+        if index == len(parent) - 1:
+            current.tail = "\n" + ("\t" * (depth - 1))

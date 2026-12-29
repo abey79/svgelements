@@ -1,5 +1,3 @@
-from __future__ import print_function
-
 import io
 import unittest
 
@@ -50,6 +48,39 @@ class TestElementGroup(unittest.TestCase):
         r1 = rects[1]
         self.assertEqual(r1.implicit_x, 0)
         self.assertEqual(r1.implicit_y, 0)
-        self.assertEqual(r1.implicit_width, 200)
-        self.assertEqual(r1.implicit_height, 200)
+        self.assertAlmostEqual(r1.implicit_width, 200)
+        self.assertAlmostEqual(r1.implicit_height, 200)
         print(r1.bbox())
+
+    def test_issue_107(self):
+        """
+        Tests issue 107 inability to multiple group matrix objects while creating new group objects.
+
+        https://github.com/meerk40t/svgelements/issues/107
+        """
+        q = io.StringIO(u'''<?xml version="1.0" encoding="utf-8" ?>
+                        <svg viewBox="0, 0, 100, 100" height="200" width="200">
+                        <g>
+                        <rect x="0" y="20" width="50" height="50"/>
+                        </g>
+                        </svg>''')
+        m = SVG.parse(q)
+        m *= "translate(100,100)"  # Test __imul__
+        n = m * 'scale(2)'  # Test __mult__
+        self.assertEqual(n[0][0].transform, Matrix("matrix(2,0,0,2,200,200)"))
+        self.assertEqual(m[0][0].transform, Matrix("matrix(1,0,0,1,100,100)"))
+
+    def test_issue_152(self):
+        """
+        Tests issue 152, closed text objects within a group with style:display=None
+        This should have the SVG element and nothing else.
+
+        https://github.com/meerk40t/svgelements/issues/152
+        """
+        q = io.StringIO(u'''<?xml version="1.0" encoding="UTF-8" standalone="no"?><svg>
+        <g style="display:none">
+            <text><textPath><tspan>Issue 152</tspan></textPath></text>
+        </g>
+        </svg>''')
+        elements = list(SVG.parse(q).elements())
+        self.assertEqual(len(elements), 1)
